@@ -32,7 +32,7 @@ function notice(message) {
 
 async function sessions() {
   try {
-    const response = await fetch("/api/sessions", {signal: AbortSignal.timeout(5000)});
+    const response = await fetch("/api/sessions?" + new URLSearchParams({scene: new URLSearchParams(location.search).get("scene") || ""}), {signal: AbortSignal.timeout(5000)});
     if (!response.ok) throw new Error("Session list unavailable");
     const {sessions: rows} = await response.json();
     const signature = JSON.stringify(rows.map((r) => [r.id, r.scene, r.status, r.source]));
@@ -53,7 +53,10 @@ async function sessions() {
         selectSession("");
       }
     }
-    if (!rows.length) connection(true, "Ready to connect");
+    if (!rows.length) {
+      connection(true, "Ready to connect");
+      if (new URLSearchParams(location.search).get("scene")) notice("此场景尚无运行记录。请在布局图选择终点并运行仿真。");
+    }
     else if (!stream) selectSession($("session").value);
   } catch (error) {
     connection(false, "Server disconnected");
@@ -131,6 +134,7 @@ function selectSession(key) {
 
 function render(data) {
   displayed = data;
+  window.dispatchEvent(new CustomEvent("navigation-pose", {detail: data}));
   const recording = data.source === "recording", demo = data.source === "demo";
   $("scene").textContent = data.scene || "Unknown scene";
   $("agent").textContent = data.agent || "Connected agent";
@@ -322,7 +326,7 @@ function renderPerception(data, frameTime) {
   const overlay = selectedOverlay !== null ? overlays.find((o) => o.id === selectedOverlay) : eligible.at(-1);
   const availableGroups = frameTime ? groups.filter((g) => g.timestamp <= frameTime) : groups;
   const group = selectedCapture !== null ? groups.find((g) => g.capture_seq === selectedCapture) : availableGroups.at(-1);
-  const signature = JSON.stringify([group, overlay, overlays.map((o) => o.id)]);
+  const signature = JSON.stringify([data.status, data.source, group, overlay, overlays.map((o) => o.id)]);
   if (signature === perceptionSignature) return;
   perceptionSignature = signature;
   if (latestTrace) renderTrace(latestTrace);
@@ -333,7 +337,7 @@ function renderPerception(data, frameTime) {
     button.className = `surround-view ${overlay?.capture_seq === group?.capture_seq && overlay?.direction === direction ? "selected" : ""}`;
     button.setAttribute("aria-label", `Expand ${direction} observation`);
     label.className = "view-direction"; label.textContent = `${arrow} ${direction.toUpperCase()}`;
-    missing.className = "view-missing"; missing.textContent = view ? "Loading…" : group ? "View not captured" : "Awaiting observation";
+    missing.className = "view-missing"; missing.textContent = view ? "Loading…" : group ? "View not captured" : (data.source === "recording" || data.status === "closed" ? "本次录像未采集" : "尚未采集四方向画面");
     button.append(missing);
     if (view?.image_url) {
       const img = new Image(); img.alt = `${direction} observation, capture ${group.capture_seq}`;
@@ -344,7 +348,7 @@ function renderPerception(data, frameTime) {
     } else button.disabled = true;
     button.append(label); $("surround").append(button);
   }
-  $("surround-meta").textContent = group ? `Capture ${group.capture_seq} · ${new Date(group.timestamp * 1000).toLocaleTimeString()}${selectedCapture !== null ? " · decision view" : " · latest observation"}` : selectedCapture !== null ? `Capture ${selectedCapture} is no longer in the live history.` : "Waiting for the agent’s panorama";
+  $("surround-meta").textContent = group ? `Capture ${group.capture_seq} · ${new Date(group.timestamp * 1000).toLocaleTimeString()}${selectedCapture !== null ? " · decision view" : " · latest observation"}` : selectedCapture !== null ? `Capture ${selectedCapture} is no longer in the live history.` : (data.source === "recording" || data.status === "closed" ? "本次录像未采集四方向观察；可在上方选点启动新仿真" : "仿真采集四方向画面后显示");
   $("overlay-select").replaceChildren(new Option("Latest available point", ""));
   for (const entry of [...overlays].reverse()) $("overlay-select").add(new Option(`#${entry.id} · ${String(entry.direction || "view").toUpperCase()} · capture ${entry.capture_seq ?? "—"}`, String(entry.id)));
   $("overlay-select").value = selectedOverlay === null ? "" : String(selectedOverlay);
@@ -356,8 +360,8 @@ function renderPerception(data, frameTime) {
     $("overlay-meta").textContent = `${String(overlay.direction || "view").toUpperCase()} · capture ${overlay.capture_seq ?? "—"}${overlay.point ? ` · point [${overlay.point.join(", ")}]` : ""} · ${new Date(overlay.timestamp * 1000).toLocaleTimeString()}`;
     $("overlay-image-button").onclick = () => expandImage(overlay.image_url, `${overlay.tool || "POINT OVERLAY"} · ${overlay.image_ref || ""}`);
   } else {
-    $("overlay-empty").textContent = "The agent’s marked target will appear here.";
-    $("overlay-meta").textContent = "Overlay and source view stay linked to the same capture.";
+    $("overlay-empty").textContent = "本次未执行图像选点。网页选择的终点显示在上方布局图中。";
+    $("overlay-meta").textContent = "仅图像选点导航生成此标注；几何导航不产生 Agent 图像标注。";
     $("overlay-image-button").onclick = null;
   }
 }
@@ -399,11 +403,11 @@ function renderTrace(trace) {
   const scroll = $("trace").scrollTop;
   const follow = $("trace").scrollHeight - $("trace").clientHeight - scroll < 40;
   const events = (trace.events || []).filter((event) => filter === "all" || event.kind === filter);
-  $("trace-status").textContent = trace.status === "available" ? `${trace.events.length} recent events · recorded agent output` : "Waiting for the linked agent’s output";
+  $("trace-status").textContent = trace.status === "available" ? `${trace.events.length} recent events · recorded agent output` : "当前会话没有关联的模型输出记录";
   $("trace").replaceChildren();
   if (!events.length) {
     const p = document.createElement("p"); p.className = "trace-empty";
-    p.textContent = filter === "tool" ? "Tool calls will appear here with their arguments and results." : "Agent messages and recorded reasoning appear when the client emits them. No reasoning is inferred.";
+    p.textContent = filter === "tool" ? "Tool calls will appear here with their arguments and results." : "当前会话未记录模型输出；网页选点使用几何导航，不调用语言模型。";
     $("trace").append(p);
   }
   for (const event of events) {
@@ -540,3 +544,11 @@ setInterval(updateTime, 1000);
 setInterval(refreshTrace, 1000);
 renderPerception({});
 sessions();
+
+window.addEventListener("navigation-session", async (event) => {
+  await sessions();
+  if (event.detail && selected !== event.detail) {
+    $("session").value = event.detail;
+    selectSession(event.detail);
+  }
+});

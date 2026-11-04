@@ -40,6 +40,9 @@
 
 </div>
 
+> 本分支新增：Go2/G1 走廊动力学导航、网页回放与 G1 实时高斯相机。功能、环境、资产与验证说明见 [仿真更新 README](README.simulation.zh-CN.md)。
+
+
 ## 📢 News
 
 > **[2026-10]** 🎉 InteriorGS **ObjectNav 与 Multi-ObjectNav 测试回合**（各 150 个，含参考轨迹）已在 [HabitatGS-Benchmark](https://huggingface.co/datasets/yyh929/HabitatGS-Benchmark) 发布，数据与评测方式见 [benchmark 指南](https://github.com/zju3dv/habitat-gs/blob/main/docs/benchmark/README.md)。

@@ -53,7 +53,7 @@ def make_configuration(settings: Mapping[str, Any]):
     return config
 
 
-def make_simulator(config):
+def make_simulator(config, gaussian_asset=None):
     """Retain physics-step timing without reading private SDK bookkeeping."""
     from supernav.backends.habitat.simulator.sdk import load
 
@@ -61,6 +61,28 @@ def make_simulator(config):
 
     class TimedSimulator(habitat_sim.Simulator):
         last_physics_step_time_s = None
+        gaussian_rgb_simulator = None
+        gaussian_rgb_helper = None
+
+        def get_sensor_observations(self, agent_ids=0):
+            observations = super().get_sensor_observations(agent_ids=agent_ids)
+            if self.gaussian_rgb_simulator is None:
+                return observations
+            from .hybrid import synchronize_rgb
+            rgb = synchronize_rgb(self, self.gaussian_rgb_simulator, agent_ids)
+            if isinstance(agent_ids, int):
+                observations.update(rgb)
+            else:
+                for agent_id in agent_ids:
+                    observations[agent_id].update(rgb[agent_id])
+            return observations
+
+        def close(self, destroy=True):
+            if self.gaussian_rgb_simulator is not None:
+                self.gaussian_rgb_simulator.close()
+                self.gaussian_rgb_simulator = None
+                self.gaussian_rgb_helper = None
+            super().close(destroy=destroy)
 
         def step_world(self, dt):
             started = time.time()
@@ -68,4 +90,12 @@ def make_simulator(config):
             self.last_physics_step_time_s = time.time() - started
             return result
 
-    return TimedSimulator(config)
+    sim = TimedSimulator(config)
+    if gaussian_asset:
+        from .hybrid import attach_gaussian_rgb
+        try:
+            attach_gaussian_rgb(sim, config, gaussian_asset)
+        except BaseException:
+            sim.close()
+            raise
+    return sim

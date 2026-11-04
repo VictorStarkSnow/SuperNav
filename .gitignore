@@ -59,3 +59,12 @@ data/nav_artifacts_controller/
 /tests/fixtures/test_suite/**
 !/tests/fixtures/test_suite/**/
 !/tests/fixtures/test_suite/**/*.md
+
+# Local simulation assets, downloaded repositories and generated recordings.
+/data/g1/
+/data/go2/
+/data/habitat-smoke/
+/data/reproduction/
+/data/scanner/
+/logs/
+/third_party/

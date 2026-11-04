@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Go2 · 走廊行走</title>
+    <link rel="stylesheet" href="/go2.css" />
+    <script defer src="/go2.js"></script>
+  </head>
+  <body data-robot="go2">
+    <header>
+      <a href="/">← SuperNav</a><a href="/go2.html">Go2</a
+      ><a href="/g1.html">G1</a><span>MUJOCO · GO2 · 实测走廊</span>
+    </header>
+    <main>
+      <p class="eyebrow">关节动力学 / 仿真回放</p>
+      <h1>Go2 · 高斯场景导航</h1>
+      <p class="intro">
+        选择走廊内目标，预览安全路径，再运行 Go2 关节动力学导航。完成后生成
+        Habitat-GS 高斯背景与机器人深度合成回放。
+      </p>
+      <section class="grid nav-grid">
+        <div class="panel telemetry">
+          <h2>点击绿色区域选择目标</h2>
+          <canvas
+            id="navigation"
+            width="700"
+            height="650"
+            aria-label="Go2 场景地图，点击选择目标"
+          ></canvas>
+          <p>绿色：可行走区 · 蓝点：起点 · 橙框：物理障碍物 · 白线：规划路径</p>
+        </div>
+        <div class="panel telemetry">
+          <h2>目标与障碍物</h2>
+          <div class="inputs">
+            <label>目标 X <input id="goal-x" type="number" step="0.1" /></label
+            ><label
+              >目标 Z <input id="goal-z" type="number" step="0.1"
+            /></label>
+          </div>
+          <p>
+            坐标沿用 Habitat X/Z，单位米。无法通过或不连通的目标会拒绝执行。
+          </p>
+          <label
+            ><input id="add-obstacle" type="checkbox" />
+            点击地图添加障碍物（最多 4 个）</label
+          >
+          <p>障碍物为 40×40×60 cm 实体箱体；规划会留出机器人绕行空间。</p>
+          <div class="buttons">
+            <button id="clear-obstacles">清除障碍物</button
+            ><button id="default-goal">整条走廊目标</button
+            ><button id="obstacle-example">绕障示例</button>
+          </div>
+          <div class="buttons">
+            <button id="plan">预览路径</button
+            ><button id="run" disabled>运行 Go2</button
+            ><button id="cancel" disabled>停止</button>
+          </div>
+          <p id="nav-status" role="status">正在读取场景…</p>
+          <p id="run-status" role="status"></p>
+          <p>
+            先计算物理运动，再生成逐帧高斯回放；仿真期间可停止。当前为已知地图与已知障碍物导航，不依赖语言模型。
+          </p>
+        </div>
+      </section>
+      <p>
+        <label
+          >历史高斯回放
+          <select id="recordings">
+            <option value="">最近完成的仿真</option>
+          </select></label
+        >
+      </p>
+      <section class="metrics" id="metrics">读取验证结果…</section>
+      <section class="grid">
+        <div class="panel">
+          <video
+            id="video"
+            controls
+            preload="metadata"
+            poster="/go2-data/preview.jpg"
+            src="/go2-data/rollout.mp4"
+          ></video>
+          <div class="bar">
+            <span id="clock">0.00 s</span
+            ><label
+              >回放速度
+              <select id="speed">
+                <option value="0.5">0.5×</option>
+                <option value="1" selected>1×</option>
+                <option value="2">2×</option>
+              </select></label
+            >
+          </div>
+        </div>
+        <div class="panel telemetry">
+          <h2>实测场景中的轨迹</h2>
+          <canvas
+            id="map"
+            width="700"
+            height="350"
+            aria-label="Go2 实际轨迹和目标"
+          ></canvas>
+          <p>灰线：计划直线路段　绿色：已走轨迹　蓝点：机器人</p>
+          <h2>同步状态</h2>
+          <div id="state"></div>
+          <canvas
+            id="joints"
+            width="700"
+            height="220"
+            aria-label="十二个关节的角度"
+          ></canvas>
+        </div>
+      </section>
+      <section class="notes">
+        <h2>仿真与画面来源</h2>
+        <p>
+          MuJoCo 以 500 Hz 计算机器人关节动力学，行走策略 50 Hz。A* 在实测走廊
+          NavMesh
+          上规划，控制器通过速度和转向命令跟随路径；机器人机身不沿轨迹瞬移。
+        </p>
+        <p>
+          回放将实际机器人相机位姿同步给 Habitat-GS。扫描 Mesh
+          深度与机器人深度比较后处理遮挡；RGB 背景来自高斯，机器人与新增箱体来自
+          MuJoCo。未合成机器人投射到高斯地面的阴影。
+        </p>
+        <p>
+          官方 unitree_mujoco 模型，社区 isaac-go2-ros2
+          行走权重。扫描可能有缺测和局部起伏，规划可达不保证任意点的动力学均成功；失败会保留原因。主页面的
+          Habitat 导航与此处 Go2 导航分别控制。
+        </p>
+        <a id="report-link" href="/go2-data/summary.json">验证报告 JSON ↗</a> ·
+        <a id="trajectory-link" href="/go2-data/trajectory.json"
+          >关节与轨迹数据 ↗</a
+        >
+      </section>
+    </main>
+  </body>
+</html>

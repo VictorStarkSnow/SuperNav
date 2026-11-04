@@ -39,6 +39,8 @@ def contained(path: Path, root: Path) -> bool:
 
 
 def timestamp(value) -> float:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value) if math.isfinite(value) else 0.0
     try:
         return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
     except (ValueError, OverflowError):

@@ -43,6 +43,9 @@
 
 </div>
 
+> Local simulation extension: Go2/G1 corridor locomotion, web replay, and a live G1 Gaussian camera. See the [simulation update README (Chinese)](README.simulation.zh-CN.md) for setup, assets, architecture, and validation.
+
+
 ## 📢 News
 
 > **[2026-10]** 🎉 The InteriorGS **ObjectNav and Multi-ObjectNav test episodes** (150 each, with reference trajectories) are released in [HabitatGS-Benchmark](https://huggingface.co/datasets/yyh929/HabitatGS-Benchmark). See the [benchmark guide](https://github.com/zju3dv/habitat-gs/blob/main/docs/benchmark/README.md) for data and evaluation.

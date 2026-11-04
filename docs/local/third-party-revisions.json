@@ -1,0 +1,5 @@
+{
+  "unitree_mujoco": {"url": "https://github.com/unitreerobotics/unitree_mujoco.git", "revision": "1eb6642e3f3fdfb7fb13a9794fd6a2dd93ea0e7d"},
+  "unitree_rl_lab": {"url": "https://github.com/unitreerobotics/unitree_rl_lab.git", "revision": "4960b84732b0c2ec593dccbfe963fda1bcd7b1e3"},
+  "isaac-go2-ros2": {"url": "https://github.com/Zhefan-Xu/isaac-go2-ros2.git", "revision": "f201692a5519e6e6ed058637ce93a2f603f016f2"}
+}

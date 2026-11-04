@@ -1,0 +1,171 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: #10191c;
+  color: #e6eeee;
+  font-family: system-ui, sans-serif;
+}
+header {
+  display: flex;
+  justify-content: space-between;
+  padding: 24px 5vw;
+  border-bottom: 1px solid #2f4147;
+  font-size: 13px;
+}
+a {
+  color: #8cddc2;
+}
+main {
+  max-width: 1440px;
+  margin: auto;
+  padding: 40px 5vw;
+}
+.eyebrow {
+  color: #8cddc2;
+  font-size: 12px;
+  letter-spacing: 0.15em;
+}
+h1 {
+  font-size: clamp(30px, 4vw, 52px);
+  margin: 14px 0;
+}
+h2 {
+  font-size: 17px;
+}
+.intro,
+.notes p {
+  color: #adc1c6;
+  line-height: 1.8;
+  max-width: 1000px;
+}
+.metrics {
+  display: flex;
+  gap: 36px;
+  margin: 30px 0;
+  flex-wrap: wrap;
+}
+.metrics strong {
+  font-size: 27px;
+  display: block;
+  color: #9ee6c1;
+}
+.metrics span {
+  font-size: 12px;
+  color: #adc1c6;
+}
+.grid {
+  display: grid;
+  grid-template-columns: 1.3fr 1fr;
+  gap: 20px;
+}
+.panel {
+  background: #1a282e;
+  border: 1px solid #30434a;
+  border-radius: 14px;
+  overflow: hidden;
+}
+video {
+  width: 100%;
+  display: block;
+  aspect-ratio: 16/9;
+  background: #090f11;
+}
+.bar {
+  padding: 16px;
+  display: flex;
+  justify-content: space-between;
+}
+select {
+  background: #243a41;
+  color: white;
+  padding: 5px;
+  border: 1px solid #526a73;
+  border-radius: 4px;
+}
+.telemetry {
+  padding: 18px;
+}
+.telemetry p,
+#state {
+  color: #adc1c6;
+  font-size: 12px;
+}
+canvas {
+  width: 100%;
+  display: block;
+}
+.notes {
+  margin-top: 35px;
+  border-top: 1px solid #30434a;
+  padding-top: 15px;
+}
+#state {
+  min-height: 32px;
+  line-height: 1.7;
+}
+@media (max-width: 900px) {
+  .grid {
+    grid-template-columns: 1fr;
+  }
+  header span {
+    display: none;
+  }
+}
+.nav-grid {
+  margin-top: 28px;
+  grid-template-columns: 1fr 1fr;
+}
+.nav-grid canvas {
+  cursor: crosshair;
+  max-height: 600px;
+  object-fit: contain;
+}
+.inputs {
+  display: flex;
+  gap: 18px;
+}
+.inputs input {
+  width: 100px;
+  background: #102027;
+  color: white;
+  border: 1px solid #526a73;
+  border-radius: 5px;
+  padding: 8px;
+}
+.buttons {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 20px 0;
+}
+button {
+  padding: 10px 14px;
+  border: 1px solid #526a73;
+  border-radius: 7px;
+  background: #243a41;
+  color: #e6eeee;
+  cursor: pointer;
+}
+button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+#run {
+  background: #23634f;
+}
+#nav-status,
+#run-status {
+  line-height: 1.7;
+  color: #9ee6c1;
+}
+.telemetry > p {
+  line-height: 1.7;
+}
+
+#live-camera {
+  width: 100%;
+  max-width: 960px;
+  height: auto;
+}

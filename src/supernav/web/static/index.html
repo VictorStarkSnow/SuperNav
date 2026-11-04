@@ -8,12 +8,13 @@
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/app.css">
   <script defer src="/app.js"></script>
+  <script defer src="/navigation.js"></script>
 </head>
 <body>
   <a class="skip" href="#workspace">Skip to viewer</a>
   <header class="site-header">
     <a class="wordmark" href="/" aria-label="SuperNav home"><span class="brand-tile">↗</span>Super<span>Nav</span><b>LIVE</b></a>
-    <nav aria-label="Main navigation"><a class="active" href="#workspace">Observatory</a><a href="https://zju3dv.github.io/SuperNav/" target="_blank" rel="noreferrer">Project page <span aria-hidden="true">↗</span></a><button id="help-button" class="help-button" aria-label="Connection guide">?</button></nav>
+    <nav aria-label="Main navigation"><a href="/go2.html">Go2 导航</a><a href="/g1.html">G1 导航</a><a class="active" href="#workspace">Observatory</a><a href="https://zju3dv.github.io/SuperNav/" target="_blank" rel="noreferrer">Project page <span aria-hidden="true">↗</span></a><button id="help-button" class="help-button" aria-label="Connection guide">?</button></nav>
   </header>
   <main class="wrap" id="workspace">
     <section class="intro">
@@ -27,6 +28,27 @@
       <span id="source-badge" class="badge">NO SESSION</span>
     </section>
     <div id="notice" class="notice" hidden role="status"></div>
+    <section class="window navigation-window" id="navigation-panel" hidden aria-labelledby="navigation-heading">
+      <header class="window-bar"><span class="panel-number">SLAM</span><h2 id="navigation-heading">场景布局 · 点击终点运行仿真</h2><span class="mini-tag">X / Z · 米</span></header>
+      <div class="navigation-body">
+        <canvas id="navigation-map" tabindex="0" aria-label="SLAM 场景布局：点击绿色可行走区域选择终点"></canvas>
+        <div class="navigation-options">
+          <h3 id="navigation-scene">加载场景布局…</h3>
+          <p>绿色为估计可行走区域，深灰为实测墙体/障碍，虚线为 SLAM 扫描轨迹。点击绿色区域预览路线。</p>
+          <p>每次仿真从蓝色起点出发；终点最多吸附 20 cm，并检查连通性。</p>
+          <label for="navigation-x">终点 X（米）</label><input id="navigation-x" type="number" step="0.1">
+          <label for="navigation-z">终点 Z（米）</label><input id="navigation-z" type="number" step="0.1">
+          <button id="navigation-plan" class="button-light" type="button">预览路线</button>
+          <p id="navigation-goal">尚未选择终点</p>
+          <div class="navigation-buttons"><button id="navigation-run" type="button" disabled>运行仿真</button><button id="navigation-cancel" class="button-light" type="button" disabled>停止</button></div>
+          <p id="navigation-status" role="status">加载布局…</p>
+          <p id="navigation-sensors" class="muted"></p>
+          <p id="navigation-limits" class="muted"></p>
+          <p class="muted">这是实测数据的布局估计，不是建筑 CAD；本模式使用几何规划，无语言模型决策。</p>
+        </div>
+      </div>
+      <div class="map-legend"><span>🟩 可行走区域</span><span>● 蓝色起点</span><span>● 橙色终点/路线</span><span>虚线：SLAM 轨迹</span></div>
+    </section>
     <div class="workspace-grid">
       <section class="window camera-window" aria-labelledby="camera-heading">
         <header class="window-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><h2 id="camera-heading">AGENT’S VIEW</h2><button id="fullscreen" class="icon-button" aria-label="Expand agent view" title="Expand agent view"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></svg></button></header>

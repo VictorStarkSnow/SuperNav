@@ -57,6 +57,11 @@ class HabitatAdapterSessionSceneMixin:
 
         settings = default_settings()
         settings["scene"] = scene
+        gaussian_asset = payload.get("gaussian_rgb_asset")
+        if gaussian_asset is not None:
+            if not isinstance(gaussian_asset, str) or not os.path.isfile(gaussian_asset) or not gaussian_asset.endswith(".gs.ply"):
+                raise HabitatAdapterError("gaussian_rgb_asset must be an existing .gs.ply file")
+            settings["gaussian_rgb_asset"] = gaussian_asset
 
         dataset_cfg = payload.get("scene_dataset_config_file")
         dataset_cfg_path: Optional[str] = None
@@ -504,7 +509,7 @@ class HabitatAdapterSessionSceneMixin:
         self, settings: Mapping[str, Any]
     ) -> habitat_sim.Simulator:
         config = make_configuration(settings)
-        return make_simulator(config)
+        return make_simulator(config, gaussian_asset=settings.get("gaussian_rgb_asset"))
 
     def _require_session(self, session_id: Optional[str]) -> _Session:
         if not isinstance(session_id, str) or not session_id:
@@ -696,7 +701,7 @@ class HabitatAdapterSessionSceneMixin:
         agent_id = int(settings.get("default_agent", 0))
         config.agents[agent_id].sensor_specifications.append(tp_spec)
 
-        sim = make_simulator(config)
+        sim = make_simulator(config, gaussian_asset=settings.get("gaussian_rgb_asset"))
         self._logger.info(
             "Third-person RGB sensor registered uuid=%s resolution=%dx%d "
             "pitch=-20°",

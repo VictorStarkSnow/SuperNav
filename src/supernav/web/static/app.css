@@ -17,3 +17,12 @@ dialog{border:1px solid #cccac0;border-radius:18px;background:var(--card);max-wi
 @media(max-width:740px){.perception-grid{grid-template-columns:1fr;gap:16px;margin-top:16px}.surround-grid{grid-template-columns:1fr 1fr}.surround-view{aspect-ratio:4/3}.overlay-stage{aspect-ratio:4/3;min-height:0;flex:auto}.trace-window{margin-top:16px}.trace-list{padding:5px 15px 15px}.trace-note{padding:10px 15px}.trace-note>span:last-child{display:none}.trace-filter select{max-width:90px;font-size:9px}.trace-window .window-bar h2{font-size:8px;letter-spacing:.5px}.trace-tool summary{gap:7px}.trace-tool{padding:10px}.trace-message{font-size:12px}.perception-meta{font-size:7px}}
 
 .thinking-strip{border-top:1px solid var(--line);padding:13px 16px 15px;background:#f0f0e9}.thinking-strip>div{display:flex;justify-content:space-between;gap:15px;align-items:center;margin-bottom:7px}.thinking-strip a{font:9px var(--mono);color:var(--muted)}.thinking-strip a:hover{text-decoration:underline}.thinking-strip p{font-size:12px;line-height:1.65;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;border-left:2px solid var(--pop);padding-left:10px}
+
+.navigation-window{margin-bottom:20px}.navigation-body{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px;padding:16px}
+#navigation-map{display:block;width:100%;height:470px;background:#e8e8e2;border-radius:8px;cursor:crosshair;touch-action:manipulation}
+.navigation-options{display:flex;flex-direction:column;gap:8px}.navigation-options h3{margin:0;font-size:17px}
+.navigation-options p{font-size:12px;line-height:1.6;margin:0}.navigation-options label{font-size:11px}
+.navigation-options input{background:#fff;border:1px solid #ccc;border-radius:5px;padding:7px;width:100%}
+.navigation-buttons{display:flex;gap:10px}#navigation-run{background:#f58220;color:#181c19;border-radius:6px;padding:10px 16px}
+#navigation-status{min-height:40px}#navigation-limits{font-size:10px}
+@media(max-width:740px){.navigation-body{grid-template-columns:1fr}#navigation-map{height:380px}}
