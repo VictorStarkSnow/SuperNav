@@ -1,0 +1,19 @@
+# go2_d435i_stream.py on the Go2 dock: D435i ROS topics -> MJPEG preview and /depth.u16 for the navigator's depth
+# guard (go2_multifloor_service.py --depth-url http://127.0.0.1:8090). Bound to localhost only.
+[Unit]
+Description=SuperNav D435i stream (preview + raw depth for the obstacle guard)
+After=supernav-d435i-camera.service
+Wants=supernav-d435i-camera.service
+
+[Service]
+Type=simple
+Environment=ROS_MASTER_URI=http://localhost:11311 ROS_IP=127.0.0.1 PYTHONUNBUFFERED=1
+WorkingDirectory=%h/supernav-go2/SuperNav
+ExecStart=/bin/bash -c 'source /opt/ros/noetic/setup.bash && exec /usr/bin/python3 scripts/local/go2_d435i_stream.py --host 127.0.0.1 --port 8090'
+StandardOutput=append:%h/supernav-go2/d435i-stream.log
+StandardError=inherit
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

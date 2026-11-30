@@ -1,0 +1,23 @@
+# D435i ROS driver on the Go2 dock (user service: systemctl --user; starts at boot with `loginctl enable-linger`).
+# roslaunch brings up its own rosmaster when none is running. Read-only: it never moves the robot.
+# Colour is off (enable_color:=false, saves ~30% of a core on the dock): navigation uses depth only. For the colour
+# preview (go2_d435i_stream /color.*) set enable_color:=true, then systemctl --user daemon-reload && restart this unit.
+[Unit]
+Description=SuperNav D435i camera driver (realsense2_camera, ROS Noetic)
+After=network.target
+
+[Service]
+Type=simple
+Environment=ROS_MASTER_URI=http://localhost:11311 ROS_IP=127.0.0.1
+ExecStart=/bin/bash -c 'source /opt/ros/noetic/setup.bash && exec roslaunch realsense2_camera rs_camera.launch \
+    depth_width:=848 depth_height:=480 depth_fps:=15 color_width:=1280 color_height:=720 color_fps:=15 \
+    enable_color:=false enable_infra1:=false enable_infra2:=false enable_gyro:=false enable_accel:=false'
+StandardOutput=append:%h/supernav-go2/d435i-camera.log
+StandardError=inherit
+KillSignal=SIGINT
+TimeoutStopSec=20
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

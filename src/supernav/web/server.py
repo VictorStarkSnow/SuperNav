@@ -25,8 +25,11 @@ class ViewerServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
     def __init__(
-        self, address, store, navigation=None, registry=None, go2=None, g1=None
+        self, address, store, navigation=None, registry=None, go2=None, g1=None,
+        multifloor=None, go2_real=None,
     ):
+        self.multifloor = multifloor
+        self.go2_real = go2_real
         self.store = store
         self.navigation = navigation
         self.registry = registry
@@ -38,6 +41,8 @@ class ViewerServer(ThreadingHTTPServer):
 
     def server_close(self):
         self.stopping.set()
+        if self.multifloor:
+            self.multifloor.close()
         if self.go2:
             self.go2.close()
         if self.g1:
@@ -75,15 +80,23 @@ class ViewerHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             url = urlsplit(self.path)
-            robot = url.path.startswith(("/api/go2/", "/api/g1/"))
+            if url.path.startswith("/api/go2real/"):
+                return self._go2_real(url, post=True)
+            robot = url.path.startswith(("/api/go2/", "/api/g1/", "/api/multifloor/"))
             if url.path not in {
                 f"/api/{kind}/{action}"
-                for kind in ("navigation", "go2", "g1")
+                for kind in ("navigation", "go2", "g1", "multifloor")
                 for action in ("plan", "run", "cancel")
             }:
                 return self._json({"error": "Not found"}, 404)
             controller = (
-                (self.server.g1 if url.path.startswith("/api/g1/") else self.server.go2)
+                (
+                    self.server.multifloor
+                    if url.path.startswith("/api/multifloor/")
+                    else self.server.g1
+                    if url.path.startswith("/api/g1/")
+                    else self.server.go2
+                )
                 if robot
                 else self._navigation(url)
             )
@@ -104,7 +117,12 @@ class ViewerHandler(BaseHTTPRequestHandler):
                 return self._json(controller.plan(payload))
             if url.path.endswith("/run"):
                 with self.server.control_lock:
-                    others = [self.server.navigation, self.server.go2, self.server.g1]
+                    others = [
+                        self.server.navigation,
+                        self.server.go2,
+                        self.server.g1,
+                        self.server.multifloor,
+                    ]
                     if self.server.registry:
                         others += list(self.server.registry.controllers.values())
                     if any(
@@ -147,8 +165,95 @@ class ViewerHandler(BaseHTTPRequestHandler):
             raise ValueError("未启用场景注册")
         return self.server.navigation
 
+    def _multifloor(self, url):
+        controller = self.server.multifloor
+        if not controller:
+            return self._json({"error": "多楼层资产尚未准备完成"}, 404)
+        if url.path == "/api/multifloor/layout":
+            return self._json(controller.layout)
+        if url.path == "/api/multifloor/status":
+            return self._json(controller.status())
+        if url.path == "/api/multifloor/recordings":
+            return self._json(controller.recordings())
+        parts = url.path.removeprefix("/multifloor-data/").split("/")
+        path = controller.file(*parts) if len(parts) == 2 else None
+        if not url.path.startswith("/multifloor-data/") or path is None:
+            return self._json({"error": "Not found"}, 404)
+        size = path.stat().st_size
+        start, end, code = 0, size - 1, 200
+        requested = self.headers.get("Range")
+        if requested:
+            import re
+
+            match = re.fullmatch(r"bytes=(\d+)-(\d*)", requested)
+            if not match or int(match[1]) >= size:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            start = int(match[1])
+            end = min(int(match[2]) if match[2] else size - 1, size - 1)
+            if end < start:
+                return self._json({"error": "Invalid range"}, 416)
+            code = 206
+        self.send_response(code)
+        self.send_header(
+            "Content-Type", mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        )
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(end - start + 1))
+        self.send_header("Cache-Control", "no-store")
+        if code == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.end_headers()
+        with path.open("rb") as handle:
+            handle.seek(start)
+            remaining = end - start + 1
+            while remaining:
+                chunk = handle.read(min(1 << 16, remaining))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                remaining -= len(chunk)
+
+    def _go2_real(self, url, post=False):
+        """the real-Go2 mode of multifloor.html: forwarded to go2_multifloor_service.py (--go2-real)"""
+        from supernav.web.multifloor import proxy_go2_real
+
+        body = None
+        if post:
+            origin = self.headers.get("Origin")
+            if origin and urlsplit(origin).netloc != self.headers.get("Host"):
+                return self._json({"error": "Cross-origin control is not allowed"}, 403)
+            # stop may come from navigator.sendBeacon (the page hidden or closed): text/plain, maybe empty. It only
+            # ever stops, so it is accepted as such and forwarded as plain JSON: {"hidden": true} or {}.
+            stop = url.path == "/api/go2real/stop"
+            if not stop and self.headers.get("Content-Type", "").split(";")[0] != "application/json":
+                return self._json({"error": "Expected application/json"}, 415)
+            length = int(self.headers.get("Content-Length", "0"))
+            if not (0 if stop else 1) <= length <= 4096:
+                return self._json({"error": "Invalid request size"}, 400)
+            body = self.rfile.read(length)
+            if stop:
+                try:
+                    hidden = json.loads(body).get("hidden") is True
+                except (ValueError, AttributeError):
+                    hidden = False
+                body = b'{"hidden": true}' if hidden else b"{}"
+        code, data, kind = proxy_go2_real(self.server.go2_real, "POST" if post else "GET", url.path, url.query, body)
+        return self._send(code, data, kind)
+
     def _get(self):
         url = urlsplit(self.path)
+        if url.path.startswith("/api/go2real/"):
+            return self._go2_real(url)
+        if url.path == "/api/multifloor/system":
+            from supernav.web.multifloor import server_load
+
+            return self._json(server_load())
+        if url.path.startswith(("/api/multifloor/", "/multifloor-data/")):
+            return self._multifloor(url)
         if url.path in {
             f"/api/{robot}/{action}"
             for robot in ("go2", "g1")
@@ -299,6 +404,9 @@ class ViewerHandler(BaseHTTPRequestHandler):
             "g1.html",
             "go2.js",
             "go2.css",
+            "multifloor.html",
+            "multifloor.js",
+            "multifloor.css",
             "fonts/space-grotesk.ttf",
             "fonts/ibm-plex-mono.ttf",
         }
@@ -382,6 +490,12 @@ def main():
             "SUPERNAV_HABITAT_PYTHON", environment_python("habitat-gs")
         ),
     )
+    parser.add_argument(
+        "--go2-real",
+        default=os.environ.get("SUPERNAV_GO2_REAL", ""),
+        help="URL of go2_multifloor_service.py (e.g. http://192.168.123.18:8792): "
+        "the real-robot mode of multifloor.html",
+    )
     args = parser.parse_args()
     store = SessionStore(
         args.live_dir,
@@ -413,7 +527,16 @@ def main():
         from supernav.web.go2 import Go2Controller
 
         g1 = Go2Controller("g1")
-    server = ViewerServer((args.host, args.port), store, navigation, registry, go2, g1)
+    multifloor = None
+    root = Path(__file__).resolve().parents[3]
+    if (root / "data/go2/multifloor/building/building.json").is_file():
+        from supernav.web.multifloor import MultiFloorController
+
+        multifloor = MultiFloorController()
+    server = ViewerServer(
+        (args.host, args.port), store, navigation, registry, go2, g1, multifloor,
+        args.go2_real or None,
+    )
     print(f"SuperNav Live → http://{args.host}:{server.server_port}", flush=True)
     print(f"Watching {args.live_dir.resolve()}", flush=True)
     try:

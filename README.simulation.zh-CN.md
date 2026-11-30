@@ -4,6 +4,8 @@
 
 这是源代码工作区扩展。模型、场景、Conda 环境和录制结果不随 Git 提交；新克隆的仓库需要先准备这些依赖。现有主机已经完成配置。
 
+跨楼层导航（Go2 经楼梯从 1 楼到 3 楼，仿真与真机接入）见 [docs/GO2_MULTIFLOOR_NAV.zh-CN.md](docs/GO2_MULTIFLOOR_NAV.zh-CN.md)。
+
 ## 功能与范围
 
 | 功能 | 当前实现 |

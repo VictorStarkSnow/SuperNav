@@ -9,14 +9,15 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class Planner:
-    def __init__(self, obstacles=()):
-        d = np.load(ROOT / "data/go2/map.npz")
-        self.raw = d["free"]
-        self.h = d["height"]
-        self.origin = d["origin"]
+    def __init__(self, obstacles=(), data=None):
+        # `data` lets other maps (e.g. one floor of a multi-floor building) reuse this planner.
+        d = np.load(ROOT / "data/go2/map.npz") if data is None else data
+        self.raw = np.asarray(d["free"], dtype=bool)
+        self.h = np.asarray(d["height"])
+        self.origin = np.asarray(d["origin"], dtype=float)
         self.res = float(d["resolution"])
-        self.start = d["start"]
-        self.default_goal = d["goal"]
+        self.start = np.asarray(d["start"]) if "start" in d else None
+        self.default_goal = np.asarray(d["goal"]) if "goal" in d else None
         self.obstacles = list(obstacles)
         # Source NavMesh erodes 0.20m radius (0.40m transverse footprint).
         # Prefer clearance through cost; narrow connections need physical validation.

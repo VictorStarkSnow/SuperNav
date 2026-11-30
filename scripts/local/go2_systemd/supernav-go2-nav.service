@@ -1,0 +1,22 @@
+# The multi-floor navigation web service on the Go2 dock, in DRY-RUN mode (no --allow-walk: it never sends a motion
+# command). Walking runs are started by hand by the operator, never at boot: stop this unit first
+# (systemctl --user stop supernav-go2-nav), then run the service with --allow-walk in a terminal.
+[Unit]
+Description=SuperNav Go2 multi-floor navigation service (dry run, port 8792)
+After=supernav-d435i-stream.service
+Wants=supernav-d435i-stream.service
+
+[Service]
+Type=simple
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/bin/bash -c 'source %h/supernav-go2/env.sh && exec python scripts/local/go2_multifloor_service.py \
+    --iface eth10 --host 0.0.0.0 --port 8792 --log-dir %h/supernav-go2/web-logs --depth-url http://127.0.0.1:8090 \
+    --default-site site_1027_stair_office'
+StandardOutput=append:%h/supernav-go2/service.log
+StandardError=inherit
+TimeoutStopSec=15
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

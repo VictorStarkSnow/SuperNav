@@ -1,0 +1,88 @@
+.tabs { display: flex; gap: 8px; margin: 0 0 12px; flex-wrap: wrap; }
+.tabs button.on { background: #8cddc2; color: #10191c; border-color: #8cddc2; }
+.row { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin: 10px 0; font-size: 13px; }
+#segments { margin: 8px 0; padding-left: 18px; color: #adc1c6; font-size: 12px; line-height: 1.8; }
+#route-image { width: 100%; display: block; background: #fff; }
+#navigation { cursor: crosshair; background: #0c1417; border-radius: 8px; touch-action: none; }
+.map-wrap { position: relative; }
+#map-reset { position: absolute; top: 8px; right: 8px; padding: 4px 10px; font-size: 12px; opacity: 0.85; }
+.map-hint { position: absolute; left: 10px; bottom: 6px; font-size: 11px; color: #6f8a8f; pointer-events: none; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin: 0 4px 0 10px; }
+.legend i.start { background: #5fd38d; }
+.legend i.goal { background: #ffbf00; }
+.legend i.robot { background: #ff5a4f; }
+body.real .sim-only, body:not(.real) .real-only { display: none !important; }
+.mode-switch button { min-width: 90px; }
+.mode-switch button:disabled { opacity: 0.35; }
+.real-banner { margin: 0 0 16px; padding: 14px 18px; border-radius: 10px; border: 2px solid #6b8585; background: #0b1a1e; font-size: 16px; line-height: 1.6; }
+.real-banner.ok { border-color: #2fbf71; }
+.real-banner.warn { border-color: #e5b93a; }
+.real-banner.bad { border-color: #e5484d; background: #2a1215; }
+.real-banner small { display: block; color: #9db5b5; font-size: 13px; }
+button.arm { background: #a8641c; }
+button.arm.on { outline: 2px solid #ffbf00; }
+button.stop { background: #b3262b; font-weight: 600; font-size: 15px; padding: 10px 22px; }
+button.secondary { background: #1a2b30; }
+#go:not(:disabled) { background: #23634f; }
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0 0 12px; font-size: 13px; line-height: 1.6; }
+.facts dt { color: #9db5b5; }
+.facts dd { margin: 0; }
+.facts .bad { color: #ff8a80; }
+.facts .warn { color: #ffd166; }
+.facts .ok { color: #9ee6c1; }
+.events { margin: 0; padding-left: 18px; font-size: 12px; color: #adc1c6; line-height: 1.7; max-height: 220px; overflow: auto; }
+.real-only input[type=number] { width: 70px; background: #102027; color: #fff; border: 1px solid #526a73; border-radius: 5px; padding: 4px 6px; }
+code { color: #ffd166; }
+.load-panel { margin: 0 0 24px; }
+.load-panel h2 span { color: #9db5b5; font-size: 13px; font-weight: normal; margin-left: 8px; }
+.load-grid { display: grid; grid-template-columns: 150px minmax(0, 1.2fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+@media (max-width: 900px) { .load-grid { grid-template-columns: 1fr; } }
+.battery { border: 2px solid #526a73; border-radius: 10px; padding: 12px; text-align: center; }
+.battery strong { display: block; font-size: 30px; }
+.battery span { color: #9db5b5; font-size: 12px; }
+.battery.ok { border-color: #2fbf71; }
+.battery.warn { border-color: #e5b93a; }
+.battery.bad { border-color: #e5484d; background: #3a1316; animation: blink 1s steps(2) infinite; }
+.battery.sim { border-style: dashed; color: #9db5b5; }
+@keyframes blink { 50% { background: #10191c; } }
+.cores { display: grid; grid-template-columns: repeat(auto-fill, minmax(70px, 1fr)); gap: 6px; font-size: 11px; color: #9db5b5; }
+.core { background: #102027; border-radius: 4px; overflow: hidden; position: relative; height: 22px; }
+.core i { position: absolute; left: 0; top: 0; bottom: 0; background: #2f7f62; }
+.core i.warn { background: #a07a1c; }
+.core i.bad { background: #a8262b; }
+.core span { position: relative; padding: 0 6px; line-height: 22px; color: #e6eeee; }
+.cores-note { grid-column: 1 / -1; }
+/* ---------- real mode layout */
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 12px; }
+.chip { display: flex; flex-direction: column; min-width: 96px; padding: 7px 12px; border-radius: 9px; background: #12252a; border: 1px solid #2f4147; font-size: 12px; line-height: 1.35; }
+.chip b { font-size: 16px; font-weight: 600; color: #e6eeee; }
+.chip span { color: #9db5b5; }
+.chip.ok { border-color: #2fbf71; }
+.chip.warn { border-color: #e5b93a; }
+.chip.warn b { color: #ffd166; }
+.chip.bad { border-color: #e5484d; background: #2a1215; }
+.chip.bad b { color: #ff8a80; }
+.view-switch { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; font-size: 13px; color: #adc1c6; }
+.view-switch .tabs { margin: 0; }
+body.real .nav-grid { margin-top: 12px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
+body.real .controls-panel { grid-column: 1 / -1; }
+body.real.view-map .camera-panel, body.real.view-camera .map-panel { display: none; }
+body.real.view-map .map-panel, body.real.view-camera .camera-panel { grid-column: 1 / -1; }
+body.real.view-map .nav-grid canvas { max-height: 72vh; }
+@media (max-width: 900px) { body.real .nav-grid { grid-template-columns: 1fr; } }
+.camera-panel h2 span { color: #9db5b5; font-size: 13px; font-weight: normal; margin-left: 8px; }
+.camera-box { position: relative; aspect-ratio: 16 / 9; background: #070c0e; border-radius: 8px; overflow: hidden; }
+.camera-box img, .camera-box video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
+#camera-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #6b8585; font-size: 18px; }
+.control-groups { display: grid; grid-template-columns: 1.3fr 1fr 1.4fr; gap: 14px; }
+@media (max-width: 1100px) { .control-groups { grid-template-columns: 1fr; } }
+.group { border: 1px solid #2f4147; border-radius: 10px; padding: 10px 14px; background: #142328; }
+.group h3 { margin: 0 0 6px; font-size: 14px; color: #8cddc2; }
+.group .buttons { margin: 8px 0 2px; }
+.group .row { margin: 4px 0; }
+.group .hint { margin: 4px 0; font-size: 12px; color: #9db5b5; }
+.group.run { border-color: #5a3b1f; }
+.legend i.lidar { background: #ff9f1c; }
+.legend i.local { background: #c0392b; border-radius: 0; }
+.legend i.detour { background: #b03cc8; border-radius: 0; height: 3px; width: 14px; vertical-align: middle; }
+#camera-empty[hidden], .camera-box img[hidden], .camera-box video[hidden] { display: none; }

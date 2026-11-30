@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Go2 · 跨楼层导航</title>
+    <link rel="stylesheet" href="/go2.css" />
+    <link rel="stylesheet" href="/multifloor.css" />
+    <script defer src="/multifloor.js"></script>
+  </head>
+  <body>
+    <header>
+      <a href="/">← SuperNav</a><a href="/go2.html">Go2</a><a href="/g1.html">G1</a
+      ><a href="/multifloor.html">跨楼层</a><span id="header-tag">MUJOCO · GO2 · 多楼层</span>
+    </header>
+    <main>
+      <p class="eyebrow" id="eyebrow">关节动力学 / 跨楼层导航</p>
+      <h1>Go2 · 跨楼层导航</h1>
+      <div class="tabs mode-switch" id="mode-switch">
+        <button id="mode-sim" class="on">仿真</button><button id="mode-real">真机</button>
+      </div>
+      <p class="intro sim-only">
+        选楼层，在地图上点起点和终点（可以在不同楼层），预览跨楼层路线，再运行 Go2
+        关节动力学仿真。机器人经楼梯上下楼；完成后可回放录像。
+      </p>
+      <div class="real-only chips" id="chips" aria-label="机器人状态"></div>
+      <div class="real-only real-banner" id="real-banner" role="status">正在连接真机服务…</div>
+      <div class="real-only view-switch">
+        <div class="tabs" id="view-switch">
+          <button data-view="both" class="on">地图 + 相机</button><button data-view="map">只看地图</button
+          ><button data-view="camera">只看相机</button>
+        </div>
+        <label><input type="checkbox" id="show-lidar" checked /> 地图上叠加激光点（橙色，离地 0.25–0.6 m 的切片）</label>
+        <label><input type="checkbox" id="show-local" checked /> 局部障碍地图（红：障碍，紫：下陷/无地面，浅红：膨胀边距）</label>
+      </div>
+      <section class="grid nav-grid">
+        <div class="panel telemetry map-panel">
+          <div class="row sim-only">
+            <label>场景 <select id="scene"></select></label>
+            <span id="scene-note"></span>
+          </div>
+          <div class="row real-only"><span id="real-building"></span></div>
+          <div class="tabs" id="floors"></div>
+          <div class="map-wrap">
+            <canvas id="navigation" width="760" height="480" aria-label="楼层地图，点击选择起点或终点，滚轮或双指缩放，拖动平移"></canvas>
+            <button type="button" id="map-reset" class="secondary" title="恢复整层视图">复位</button>
+            <span class="map-hint">滚轮/双指缩放 · 拖动平移</span>
+          </div>
+          <p class="legend">
+            浅色：可行走区 · 灰：墙体 · 棕：楼梯 · 蓝线：路线
+            <i class="start"></i>起点<i class="goal"></i>终点<i class="robot"></i>机器人<span class="real-only">（箭头为朝向，细红线为走过的轨迹）<i class="lidar"></i>激光<i class="local"></i>局部障碍<i class="detour"></i>绕行路线</span>
+          </p>
+        </div>
+        <div class="panel telemetry camera-panel real-only">
+          <h2>前置相机 <span id="camera-note"></span></h2>
+          <div class="camera-box">
+            <img id="camera" alt="Go2 前置相机实时画面" />
+            <video id="camera-video" muted autoplay playsinline hidden></video>
+            <div id="camera-empty">无画面</div>
+          </div>
+        </div>
+        <div class="panel telemetry controls-panel">
+          <h2 class="sim-only">起点与终点</h2>
+          <div class="row">
+            <label><input type="radio" name="pick" value="start" /> 点击设起点</label>
+            <label><input type="radio" name="pick" value="goal" checked /> 点击设终点</label>
+          </div>
+          <p id="places"></p>
+          <div class="sim-only">
+            <div class="row">
+              <label
+                >定位
+                <select id="localization">
+                  <option value="sensors" selected>模拟传感器：腿式里程计 + L1 激光（真机同一套导航代码）</option>
+                  <option value="truth">仿真真值位姿（只测行走）</option>
+                </select></label
+              >
+            </div>
+            <div class="row">
+              <label
+                >行走策略
+                <select id="policy">
+                  <option value="moe" selected>MoE-CTS（盲走，能爬更高的台阶）</option>
+                  <option value="rough">Isaac 粗糙地形（高度扫描，15 cm 以内）</option>
+                </select></label
+              >
+            </div>
+            <p id="limit-note"></p>
+            <p>不勾选时位姿直接取自仿真器。勾选后里程计按 3% 距离、0.4°/米航向、5% 高度漂移。</p>
+            <div class="buttons">
+              <button id="default">默认：1 层 → 顶层</button><button id="plan">预览路线</button
+              ><button id="run" disabled>运行仿真</button><button id="cancel" disabled>停止</button>
+            </div>
+          </div>
+          <div class="real-only control-groups">
+            <div class="group">
+              <h3>① 起点</h3>
+              <div class="row">
+                <label
+                  >方式
+                  <select id="start-mode">
+                    <option value="near" selected>点的位置附近用激光搜索</option>
+                    <option value="pose">地图上点的位置 + 朝向</option>
+                    <option value="floor">当前楼层整层用激光搜索</option>
+                  </select></label
+                >
+                <label id="yaw-label" hidden>朝向 <input id="start-yaw" type="number" step="5" value="0" /> °</label>
+                <label id="radius-label">半径 <input id="start-radius" type="number" min="0.2" max="20" step="0.5" value="1.5" /> m</label>
+              </div>
+              <div class="buttons"><button id="set-start">设定起点</button></div>
+            </div>
+            <div class="group">
+              <h3>② 目的地</h3>
+              <p class="hint">选“点击设终点”，在地图上点一下</p>
+              <div class="buttons">
+                <button id="real-plan">预览路线</button><button id="real-clear" class="secondary">清除目的地</button>
+              </div>
+            </div>
+            <div class="group run">
+              <h3>③ 运行</h3>
+              <div class="buttons">
+                <button id="arm" class="arm">ARM</button><button id="go" disabled>开始导航</button
+                ><button id="stop" class="stop">停止（空格）</button><button id="disarm" class="secondary">解除 ARM</button>
+              </div>
+            </div>
+          </div>
+          <p id="nav-status" role="status">正在读取场景…</p>
+          <ol id="segments"></ol>
+          <p id="run-status" role="status"></p>
+        </div>
+      </section>
+      <section class="panel telemetry load-panel" aria-label="电量与算力负载">
+        <h2>电量与算力 <span id="load-host"></span></h2>
+        <div class="load-grid">
+          <div class="battery" id="battery-box"><strong>—</strong><span>电量</span></div>
+          <dl class="facts" id="load-facts"></dl>
+          <div class="cores" id="cores"></div>
+        </div>
+      </section>
+      <section class="real-only grid">
+        <div class="panel telemetry">
+          <h2>机器人</h2>
+          <dl class="facts" id="robot-facts"></dl>
+        </div>
+        <div class="panel telemetry">
+          <h2>导航</h2>
+          <dl class="facts" id="nav-facts"></dl>
+          <h2>事件</h2>
+          <ol class="events" id="events"></ol>
+        </div>
+      </section>
+      <div class="sim-only">
+        <p>
+          <label
+            >历史回放
+            <select id="recordings">
+              <option value="">（无）</option>
+            </select></label
+          >
+        </p>
+        <section class="metrics" id="metrics"></section>
+        <section class="grid">
+          <div class="panel">
+            <video id="video" controls preload="metadata"></video>
+            <div class="bar">
+              <span id="clock">0.00 s</span
+              ><label
+                >回放速度
+                <select id="speed">
+                  <option value="0.5">0.5×</option>
+                  <option value="1" selected>1×</option>
+                  <option value="2">2×</option>
+                  <option value="4">4×</option>
+                </select></label
+              >
+            </div>
+          </div>
+          <div class="panel telemetry">
+            <h2>各层轨迹与高度</h2>
+            <img id="route-image" alt="每层俯视图与高度曲线" hidden />
+            <div id="state"></div>
+            <p><a id="report-link" hidden>结果 JSON ↗</a> <a id="trajectory-link" hidden>轨迹数据 ↗</a></p>
+          </div>
+        </section>
+      </div>
+      <section class="notes sim-only">
+        <h2>说明</h2>
+        <p>
+          每层一张可行走栅格，楼层之间由楼梯连接；规划先在“起点、终点、各楼梯口”的小图上求楼层序列，再逐层用
+          A* 求路径。MuJoCo 500 Hz 计算关节动力学，行走策略 50 Hz，机身只在起点放置一次。
+        </p>
+        <p>
+          演示楼是程序生成的，不是真实扫描。只有地图、没有仿真场景的楼栋可以预览路线，不能运行。回放时地图上的红点与录像时间同步。
+        </p>
+      </section>
+      <section class="notes real-only">
+        <h2>说明（真机）</h2>
+        <p>
+          只有服务以 <code>--allow-walk</code> 启动、并在本页 ARM 之后机器人才会行走；楼梯需要 <code>--allow-stairs</code>，下楼还需要
+          <code>--allow-down</code>，网页不能放开启动参数没有给的权限。默认是演练模式：只显示“会发送的指令”，不向机器人发送任何指令（包括停止）。
+        </p>
+        <p>
+          停止条件：停止按钮 / 空格；网页超过心跳时间未刷新（关掉页面、断网）；看门狗无响应；机身倾斜超限、状态超时、机器人不在可行走状态、电量过低、偏离路线。停止一律用
+          StopMove（机器人保持站立），从不发 Damp。保护停机后需要重新 ARM。
+        </p>
+        <p>
+          运控状态：rt/sportmodestate 的 error_code 是运控状态机编号，不是故障码（实测 100 站立/行走，1015 执行速度指令，1091 平衡站立未移动，1002 锁定站立，1001 趴下，2006 正在趴下）。只有在白名单内（默认 100、1015、1091）、机身高于 0.25 m、电量不低于 15% 时才能 ARM；行走中状态离开白名单、机身降低或电量低于 8% 会停下并解除 ARM。未知编号一律不可行走。
+        </p>
+        <p>
+          相机定位：现场有视觉地图（<code>&lt;现场&gt;/visual</code>）时，前置相机在机载的独立进程里用 XFeat 匹配视觉地图。位姿仍以激光为准；激光整层搜索出现几处同样吻合的位置时，由相机选出其中一处；定位后每隔几秒用相机核对一次激光位姿，连续两次相差超过 1 m 或 25° 时记一条事件（服务加 <code>--visual-stop</code> 时还会暂停导航）。
+        </p>
+      </section>
+    </main>
+  </body>
+</html>

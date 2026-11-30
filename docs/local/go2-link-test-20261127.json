@@ -1,0 +1,565 @@
+{
+ "date": "2026-11-27",
+ "note": "go2_link_test.py, model link (go2_netem_proxy); video from the Go2 dock over Wi-Fi",
+ "720p_1500k_adaptive": [
+  {
+   "name": "直连",
+   "video": {
+    "fps": 5.0,
+    "kbps": 707,
+    "lat_p50": 18,
+    "lat_p95": 23,
+    "lat_max": 30,
+    "gap_max": 206,
+    "stalls_1s": 0,
+    "first_frame_s": 1.2,
+    "reconnects": 0,
+    "resyncs": 0,
+    "lat_p50_2nd_half": 19
+   },
+   "http10": {
+    "polls_per_s": 3.3,
+    "poll_p50": 2,
+    "poll_p95": 4,
+    "poll_max": 43,
+    "heartbeat_age_max": 0.3,
+    "would_stop": 0,
+    "would_stop_3s": 0,
+    "errors": 0
+   },
+   "http11": {
+    "polls_per_s": 3.33,
+    "poll_p50": 1,
+    "poll_p95": 5,
+    "poll_max": 45,
+    "heartbeat_age_max": 0.3,
+    "would_stop": 0,
+    "would_stop_3s": 0,
+    "errors": 0
+   },
+   "watchdog": {
+    "trips": 0,
+    "nav_disarms": 0
+   },
+   "link": {
+    "bytes": 3327077,
+    "segments": 3320,
+    "lost": 0,
+    "syn_lost": 0
+   }
+  },
+  {
+   "name": "RTT 50 ms",
+   "video": {
+    "fps": 5.0,
+    "kbps": 1457,
+    "lat_p50": 46,
+    "lat_p95": 53,
+    "lat_max": 59,
+    "gap_max": 213,
+    "stalls_1s": 0,
+    "first_frame_s": 2.01,
+    "reconnects": 0,
+    "resyncs": 0,
+    "lat_p50_2nd_half": 47
+   },
+   "http10": {
+    "polls_per_s": 2.43,
+    "poll_p50": 104,
+    "poll_p95": 145,
+    "poll_max": 151,
+    "heartbeat_age_max": 0.41,
+    "would_stop": 0,
+    "would_stop_3s": 0,
+    "errors": 0
+   },
+   "http11": {
+    "polls_per_s": 2.83,
+    "poll_p50": 52,
+    "poll_p95": 54,
+    "poll_max": 106,
+    "heartbeat_age_max": 0.35,
+    "would_stop": 0,
+    "would_stop_3s": 0,
+    "errors": 0
+   },
+   "watchdog": {
+    "trips": 0,
+    "nav_disarms": 0
+   },
+   "link": {
+    "bytes": 5755400,
+    "segments": 5909,
+    "lost": 0,
+    "syn_lost": 0
+   }
+  },
+  {
+   "name": "RTT 150 ms + 1% 丢包",
+   "video": {
+    "fps": 4.4,
+    "kbps": 1298,
+    "lat_p50": 108,
+    "lat_p95": 452,
+    "lat_max": 471,
+    "gap_max": 750,
+    "stalls_1s": 0,
+    "first_frame_s": 1.14,
+    "reconnects": 0,
+    "resyncs": 0,
+    "lat_p50_2nd_half": 244
+   },
+   "http10": {
+    "polls_per_s": 1.67,
+    "poll_p50": 304,
+    "poll_p95": 307,
+    "poll_max": 345,
+    "heartbeat_age_max": 0.61,
+    "would_stop": 0,
+    "would_stop_3s": 0,
+    "errors": 0
+   },
+   "http11": {
+    "polls_per_s": 2.13,
+    "poll_p50": 153,
+    "poll_p95": 307,
+    "poll_max": 504,
+    "heartbeat_age_max": 0.79,
+    "would_stop": 0,
+    "would_stop_3s": 0,
+    "errors": 0
+   },
+   "watchdog": {
+    "trips": 0,
+    "nav_disarms": 0
+   },
+   "link": {
+    "bytes": 5190166,
+    "segments": 5330,
+    "lost": 62,
+    "syn_lost": 0
+   }
+  },
+  {
+   "name": "RTT 150 ms + 5% 丢包",
+   "video": {
+    "fps": 5.0,
+    "kbps": 1264,
+    "lat_p50": 445,
+    "lat_p95": 449,
+    "lat_max": 461,
+    "gap_max": 552,
+    "stalls_1s": 0,
+    "first_frame_s": 2.48,
+    "reconnects": 0,
+    "resyncs": 0,
+    "lat_p50_2nd_half": 444
+   },
+   "http10": {
+    "polls_per_s": 1.4,
+    "poll_p50": 305,
+    "poll_p95": 1003,
+    "poll_max": 1304,
+    "heartbeat_age_max": 1.92,
+    "would_stop": 1,
+    "would_stop_3s": 0,
+    "errors": 0
+   },
+   "http11": {
+    "polls_per_s": 1.87,
+    "poll_p50": 153,
+    "poll_p95": 534,
+    "poll_max": 853,
+    "heartbeat_age_max": 0.81,
+    "would_stop": 0,
+    "would_stop_3s": 0,
+    "errors": 0
+   },
+   "watchdog": {
+    "trips": 0,
+    "nav_disarms": 0
+   },
+   "link": {
+    "bytes": 4859063,
+    "segments": 4950,
+    "lost": 240,
+    "syn_lost": 3
+   }
+  },
+  {
+   "name": "RTT 300 ms + 3% 丢包",
+   "video": {
+    "fps": 5.1,
+    "kbps": 568,
+    "lat_p50": 269,
+    "lat_p95": 671,
+    "lat_max": 678,
+    "gap_max": 703,
+    "stalls_1s": 0,
+    "first_frame_s": 1.87,
+    "reconnects": 0,
+    "resyncs": 0,
+    "lat_p50_2nd_half": 168
+   },
+   "http10": {
+    "polls_per_s": 1.07,
+    "poll_p50": 605,
+    "poll_p95": 1104,
+    "poll_max": 1105,
+    "heartbeat_age_max": 1.4,
+    "would_stop": 0,
+    "would_stop_3s": 0,
+    "errors": 0
+   },
+   "http11": {
+    "polls_per_s": 1.53,
+    "poll_p50": 303,
+    "poll_p95": 802,
+    "poll_max": 804,
+    "heartbeat_age_max": 1.09,
+    "would_stop": 0,
+    "would_stop_3s": 0,
+    "errors": 0
+   },
+   "watchdog": {
+    "trips": 0,
+    "nav_disarms": 0
+   },
+   "link": {
+    "bytes": 2322852,
+    "segments": 2468,
+    "lost": 73,
+    "syn_lost": 0
+   }
+  },
+  {
+   "name": "2 Mbit/s + RTT 100 ms + 1%",
+   "video": {
+    "fps": 5.1,
+    "kbps": 714,
+    "lat_p50": 144,
+    "lat_p95": 616,
+    "lat_max": 687,
+    "gap_max": 740,
+    "stalls_1s": 0,
+    "first_frame_s": 2.69,
+    "reconnects": 0,
+    "resyncs": 0,
+    "lat_p50_2nd_half": 152
+   },
+   "http10": {
+    "polls_per_s": 1.73,
+    "poll_p50": 232,
+    "poll_p95": 526,
+    "poll_max": 546,
+    "heartbeat_age_max": 0.84,
+    "would_stop": 0,
+    "would_stop_3s": 0,
+    "errors": 0
+   },
+   "http11": {
+    "polls_per_s": 2.03,
+    "poll_p50": 141,
+    "poll_p95": 417,
+    "poll_max": 468,
+    "heartbeat_age_max": 0.78,
+    "would_stop": 0,
+    "would_stop_3s": 0,
+    "errors": 0
+   },
+   "watchdog": {
+    "trips": 0,
+    "nav_disarms": 0
+   },
+   "link": {
+    "bytes": 2970558,
+    "segments": 3132,
+    "lost": 31,
+    "syn_lost": 0
+   }
+  },
+  {
+   "name": "1 Mbit/s + RTT 150 ms + 2%",
+   "video": {
+    "fps": 5.1,
+    "kbps": 654,
+    "lat_p50": 453,
+    "lat_p95": 1577,
+    "lat_max": 2098,
+    "gap_max": 1100,
+    "stalls_1s": 4,
+    "first_frame_s": 1.7,
+    "reconnects": 0,
+    "resyncs": 0,
+    "lat_p50_2nd_half": 226
+   },
+   "http10": {
+    "polls_per_s": 1.07,
+    "poll_p50": 648,
+    "poll_p95": 1278,
+    "poll_max": 1763,
+    "heartbeat_age_max": 2.07,
+    "would_stop": 2,
+    "would_stop_3s": 0,
+    "errors": 0
+   },
+   "http11": {
+    "polls_per_s": 1.27,
+    "poll_p50": 273,
+    "poll_p95": 1387,
+    "poll_max": 1503,
+    "heartbeat_age_max": 1.61,
+    "would_stop": 3,
+    "would_stop_3s": 0,
+    "errors": 0
+   },
+   "watchdog": {
+    "trips": 0,
+    "nav_disarms": 0
+   },
+   "link": {
+    "bytes": 2619507,
+    "segments": 2509,
+    "lost": 52,
+    "syn_lost": 0
+   }
+  },
+  {
+   "name": "断线 3 s（RTT 100 ms）",
+   "video": {
+    "fps": 5.0,
+    "kbps": 1445,
+    "lat_p50": 71,
+    "lat_p95": 1662,
+    "lat_max": 3059,
+    "gap_max": 3190,
+    "stalls_1s": 1,
+    "first_frame_s": 0.7,
+    "reconnects": 0,
+    "resyncs": 0,
+    "lat_p50_2nd_half": 70,
+    "back_after_s": 0.05,
+    "live_after_s": 0.11
+   },
+   "http10": {
+    "polls_per_s": 2.23,
+    "poll_p50": 102,
+    "poll_p95": 147,
+    "poll_max": 3058,
+    "heartbeat_age_max": 3.32,
+    "would_stop": 1,
+    "would_stop_3s": 1,
+    "errors": 0,
+    "stop_after_outage_s": 1.21
+   },
+   "http11": {
+    "polls_per_s": 2.23,
+    "poll_p50": 102,
+    "poll_p95": 143,
+    "poll_max": 3017,
+    "heartbeat_age_max": 3.31,
+    "would_stop": 1,
+    "would_stop_3s": 1,
+    "errors": 0,
+    "stop_after_outage_s": 1.29
+   },
+   "watchdog": {
+    "trips": 1,
+    "nav_disarms": 1,
+    "trip_after_outage_s": 0.53
+   },
+   "link": {
+    "bytes": 5903373,
+    "segments": 5916,
+    "lost": 0,
+    "syn_lost": 0
+   }
+  },
+  {
+   "name": "RTT 150 ms + 5% 丢包",
+   "video": {
+    "fps": 4.9,
+    "kbps": 1407,
+    "lat_p50": 445,
+    "lat_p95": 449,
+    "lat_max": 454,
+    "gap_max": 600,
+    "stalls_1s": 0,
+    "first_frame_s": 1.71,
+    "reconnects": 0,
+    "resyncs": 0,
+    "lat_p50_2nd_half": 445
+   },
+   "http10": {
+    "polls_per_s": 1.9,
+    "poll_p50": 153,
+    "poll_p95": 504,
+    "poll_max": 853,
+    "heartbeat_age_max": 0.8,
+    "would_stop": 0,
+    "would_stop_3s": 0,
+    "errors": 0
+   },
+   "http11": {
+    "polls_per_s": 1.87,
+    "poll_p50": 153,
+    "poll_p95": 505,
+    "poll_max": 851,
+    "heartbeat_age_max": 0.8,
+    "would_stop": 0,
+    "would_stop_3s": 0,
+    "errors": 0
+   },
+   "watchdog": {
+    "trips": 0,
+    "nav_disarms": 0
+   },
+   "link": {
+    "bytes": 5471547,
+    "segments": 5545,
+    "lost": 234,
+    "syn_lost": 1
+   }
+  }
+ ],
+ "360p_500k_adaptive": [
+  {
+   "name": "1 Mbit/s + RTT 150 ms + 2%",
+   "video": {
+    "fps": 5.0,
+    "kbps": 482,
+    "lat_p50": 222,
+    "lat_p95": 535,
+    "lat_max": 719,
+    "gap_max": 735,
+    "stalls_1s": 0,
+    "first_frame_s": 1.0,
+    "reconnects": 0,
+    "resyncs": 0,
+    "lat_p50_2nd_half": 229
+   },
+   "http10": {
+    "polls_per_s": 1.77,
+    "poll_p50": 236,
+    "poll_p95": 534,
+    "poll_max": 759,
+    "heartbeat_age_max": 1.13,
+    "would_stop": 0,
+    "would_stop_3s": 0,
+    "errors": 0
+   },
+   "http11": {
+    "polls_per_s": 1.73,
+    "poll_p50": 238,
+    "poll_p95": 541,
+    "poll_max": 815,
+    "heartbeat_age_max": 1.12,
+    "would_stop": 0,
+    "would_stop_3s": 0,
+    "errors": 0
+   },
+   "watchdog": {
+    "trips": 0,
+    "nav_disarms": 0
+   },
+   "link": {
+    "bytes": 2203050,
+    "segments": 2404,
+    "lost": 46,
+    "syn_lost": 0
+   }
+  },
+  {
+   "name": "2 Mbit/s + RTT 100 ms + 1%",
+   "video": {
+    "fps": 5.0,
+    "kbps": 491,
+    "lat_p50": 118,
+    "lat_p95": 385,
+    "lat_max": 408,
+    "gap_max": 499,
+    "stalls_1s": 0,
+    "first_frame_s": 1.49,
+    "reconnects": 0,
+    "resyncs": 0,
+    "lat_p50_2nd_half": 117
+   },
+   "http10": {
+    "polls_per_s": 2.27,
+    "poll_p50": 118,
+    "poll_p95": 229,
+    "poll_max": 515,
+    "heartbeat_age_max": 0.71,
+    "would_stop": 0,
+    "would_stop_3s": 0,
+    "errors": 0
+   },
+   "http11": {
+    "polls_per_s": 2.27,
+    "poll_p50": 118,
+    "poll_p95": 247,
+    "poll_max": 461,
+    "heartbeat_age_max": 0.7,
+    "would_stop": 0,
+    "would_stop_3s": 0,
+    "errors": 0
+   },
+   "watchdog": {
+    "trips": 0,
+    "nav_disarms": 0
+   },
+   "link": {
+    "bytes": 2292678,
+    "segments": 2558,
+    "lost": 20,
+    "syn_lost": 1
+   }
+  },
+  {
+   "name": "RTT 300 ms + 3% 丢包",
+   "video": {
+    "fps": 5.1,
+    "kbps": 390,
+    "lat_p50": 274,
+    "lat_p95": 670,
+    "lat_max": 673,
+    "gap_max": 702,
+    "stalls_1s": 0,
+    "first_frame_s": 2.97,
+    "reconnects": 0,
+    "resyncs": 0,
+    "lat_p50_2nd_half": 270
+   },
+   "http10": {
+    "polls_per_s": 1.47,
+    "poll_p50": 303,
+    "poll_p95": 803,
+    "poll_max": 1605,
+    "heartbeat_age_max": 1.1,
+    "would_stop": 0,
+    "would_stop_3s": 0,
+    "errors": 0
+   },
+   "http11": {
+    "polls_per_s": 1.53,
+    "poll_p50": 303,
+    "poll_p95": 803,
+    "poll_max": 803,
+    "heartbeat_age_max": 1.09,
+    "would_stop": 0,
+    "would_stop_3s": 0,
+    "errors": 0
+   },
+   "watchdog": {
+    "trips": 0,
+    "nav_disarms": 1
+   },
+   "link": {
+    "bytes": 1716841,
+    "segments": 1970,
+    "lost": 68,
+    "syn_lost": 1
+   }
+  }
+ ]
+}
