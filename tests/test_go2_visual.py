@@ -495,3 +495,62 @@ def test_the_start_search_runs_off_the_control_thread_with_a_real_clock():
     assert math.hypot(nav.pose.x - 2.0, nav.pose.y - 1.5) < 0.15
     assert worst < 0.2                                         # no step waited for a 0.5 s search
     assert robot.sent == 0
+
+
+# ------------------------------------------------------------------------- 2D candidates, told apart in 3D
+class Fake3D:
+    """a 3D matcher stand-in: fits `good` near the true place, `bad` elsewhere (and settles where it started)"""
+
+    def __init__(self, truth, good=0.96, bad=0.88):
+        self.truth, self.good, self.bad, self.calls = truth, good, bad, 0
+
+    def match(self, points, guess):
+        from multifloor_localize import Match
+
+        self.calls += 1
+        near = math.hypot(guess.x - self.truth[0], guess.y - self.truth[1]) < 0.5
+        return Match(True, guess.x, guess.y, guess.yaw, shift=0.05, turn=0.01, rms=0.05,
+                     inliers=self.good if near else self.bad, points=len(points), z=guess.z)
+
+
+def _twin_search(truth, **fake):
+    b = symmetric_box()
+    b.cloud = np.zeros((10, 3))
+    f = b.floors["F1"]
+    loc = Localizer(b, "F1")
+    loc.cloud_matcher = Fake3D(truth, **fake)
+    loc.update((0.0, 0.0, 0.3), 0.0)
+    return loc, loc.search_start(cast(f, *truth), cloud=np.zeros((50, 3)), body_height=0.37)[0]
+
+
+def test_3d_tells_apart_the_twins_the_2d_slice_cannot():
+    truth = (2.0, 1.5, 0.3)
+    loc, m = _twin_search(truth)
+    assert m.ok and math.hypot(m.x - truth[0], m.y - truth[1]) < 0.2 and abs(wrap(m.yaw - truth[2])) < 0.1
+    assert loc.cloud_matcher.calls == 2 and loc.stats["verify3d"]["rivals"] == 2
+
+
+def test_twins_that_fit_as_well_in_3d_stay_rivals_for_the_camera():
+    loc, m = _twin_search((2.0, 1.5, 0.3), bad=0.94)               # within the 0.04 margin
+    assert not m.ok and len(m.rivals) == 2 and "三维核对" in m.why
+
+
+def test_without_a_3d_map_the_2d_rivals_are_left_as_they_are():
+    b = symmetric_box()
+    loc = Localizer(b, "F1")
+    loc.update((0.0, 0.0, 0.3), 0.0)
+    m = loc.search_start(cast(b.floors["F1"], 2.0, 1.5, 0.3), cloud=np.zeros((50, 3)))[0]
+    assert not m.ok and len(m.rivals) == 2
+
+
+@pytest.mark.parametrize("truth", [(2.0, 1.5, 0.3), (6.0, 2.5, 0.3 + math.pi)])
+def test_the_navigator_starts_from_the_3d_check_without_a_camera(truth):
+    b = symmetric_box()
+    b.cloud = np.zeros((10, 3))
+    robot = BoxGo2(b, *truth)
+    nav = Navigator(robot, b, ("F1", None, None), None, SafetyGate(), clock=lambda: robot.t, guard=False,
+                    floor_matcher="3d", matcher3d=Fake3D(truth))
+    outs = run(nav, robot, 30.0)
+    assert nav.located, outs[-1]
+    assert math.hypot(nav.pose.x - truth[0], nav.pose.y - truth[1]) < 0.15
+    assert abs(wrap(nav.pose.yaw - truth[2])) < math.radians(3)

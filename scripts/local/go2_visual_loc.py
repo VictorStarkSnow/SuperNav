@@ -37,7 +37,7 @@ class VisualLocalizer:
     r1_xfeat.XFeatNet.from_file(model) (None: built from `model`)"""
 
     def __init__(self, db_dir, camera=None, net=None, model=None, threads=4, keypoints=1024,
-                 min_inliers=40, iters=500, log=print, device="auto", pnp="go2", pnp_opts=None, post="gpu",
+                 min_inliers=25, iters=500, log=print, device="auto", pnp="go2", pnp_opts=None, post="gpu",
                  match="gpu"):
         """device: where XFeat runs (go2_xfeat_torch.load_xfeat): "auto" = CUDA when there is one, else the ONNX
         model on the CPU; "onnx" = always the CPU (the old path).
@@ -65,6 +65,9 @@ class VisualLocalizer:
         self.net = net
         self.K = np.asarray(self.db.K, float)
         self.size = tuple(int(v) for v in self.db.size)
+        # 25, not 40 (2026-11-30, office, real frames against the merged 3DGS map): right answers had 33-44 inliers
+        # (tracking checks often 22-39 and so all refused); from 544 wrong view priors x 3 frames no wrong answer
+        # came out at all. Answers still have to agree with the lidar and with the IMU's attitude.
         self.min_inliers = min_inliers
         self.iters = iters
         self.pnp, self.pnp_opts = pnp, dict(pnp_opts or {})

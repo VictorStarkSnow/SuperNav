@@ -211,7 +211,7 @@ class Navigator:
                  max_scan_rate=math.radians(45), max_photo_rate=math.radians(30), depth_guard=None,
                  detour=True, detour_after_s=2.5, detour_retry_s=1.0, local_map: LocalMap | dict | None = None,
                  sweep="detour", lidar_origin=LIDAR_ORIGIN, floor_matcher="2d", matcher3d=None, search_in_thread=None,
-                 **follower):
+                 lost_after_s=5.0, lost_min_scans=6, lost_radius=5.0, **follower):
         """start: (floor id, [x, y] or None, yaw or None). Without a pose the robot finds itself on that floor with
         the lidar before it does anything; with a pose and search_radius it searches around that position.
         goal: (floor id, [x, y]), or None: only localize and track the pose until set_goal() (the web service).
@@ -228,7 +228,12 @@ class Navigator:
         level floor segment, go around (go2_local_map.plan_detour); needs the lidar guard. local_map: a LocalMap or a
         dict of LocalMap keyword arguments. sweep: "detour" (default)
         checks turns on the spot against the swept body while on a detour, "always" on every turn, "off" never.
-        lidar_origin: where the lidar's rays start in the levelled cloud frame (for clearing the local map)."""
+        lidar_origin: where the lidar's rays start in the levelled cloud frame (for clearing the local map).
+        lost_after_s / lost_min_scans / lost_radius: on a floor, no scan match accepted for lost_after_s seconds
+        while at least lost_min_scans were tried = the pose is lost (2026-11-30: the robot carried by hand, the
+        page kept showing a pose 7 m off while every match was refused). Then: disarm, pause the route, search
+        again within lost_radius of the last pose, after init_timeout the whole floor, and after that ask the
+        operator. None for lost_after_s: never."""
         self.robot, self.building, self.gate, self.clock = robot, building, gate, clock
         self.watchdog = watchdog
         self.goal, self.start, self.search_radius = goal, start, search_radius
@@ -287,6 +292,10 @@ class Navigator:
         self.blocked_since = None           # since when forward motion has been held by an obstacle
         self.detour_tried = -math.inf
         self.detours = 0
+        self.lost_after_s, self.lost_min_scans, self.lost_radius = lost_after_s, lost_min_scans, lost_radius
+        self.match_ok_at, self.match_tries = None, 0     # last accepted scan match; tries since then
+        self.lost_stage = None                          # None, "near" (searching near the last pose), "floor"
+        self.last_state = None                          # the robot state of the latest step (for the log)
         if known:
             self._found(start[0], start[1])
         elif not has_lidar:
@@ -374,8 +383,40 @@ class Navigator:
 
     def _found(self, floor, xy):
         self.located = True
+        self.match_ok_at, self.match_tries, self.lost_stage = None, 0, None
         if self.goal is not None:
             self._plan(floor, xy)
+
+    def _lost(self, match, now):
+        """count this step's scan match; True when the pose has just been declared lost (see __init__)"""
+        if self.lost_after_s is None:
+            return False
+        # a refused match that still settles where the pose already is (small shift and turn, tight fit) says the
+        # pose is right: it was refused for its share of points on the walls, e.g. a box not in the map hiding them
+        # (simulation: inliers 34-69 %, shift <= 6 cm, rms 3 cm, pose error < 8 cm). Matches of too few points say
+        # nothing either way.
+        here = match is not None and match.shift < 0.3 and match.turn < math.radians(5) and 0 < match.rms <= 0.08
+        if self.match_ok_at is None or (match is not None and match.ok) or here:
+            self.match_ok_at, self.match_tries = now, 0
+            return False
+        if match is not None and match.points >= 50:
+            self.match_tries += 1
+        if not self.on_floor() or now - self.match_ok_at < self.lost_after_s or self.match_tries < self.lost_min_scans:
+            return False
+        p = self.pose
+        why = f"定位丢失：{now - self.match_ok_at:.0f} 秒内 {self.match_tries} 次激光配准都对不上地图"
+        if self.gate.armed:
+            self.gate.disarm(why)
+        self._send(0.0, 0.0, 0.0)
+        if self.follower is not None:
+            self.paused = True                          # the route waits; go again (and ARM) once found
+        self._end_detour()
+        self.localizer.lose(self.floor)
+        self.located, self.lost_stage = False, "near"
+        self.start, self.search_radius = (self.floor, [p.x, p.y], p.yaw), self.lost_radius
+        self.init_started, self.init_why, self.failed, self.vision_rivals = None, "", "", None
+        self.notes.append(why + f"，在 ({p.x:.1f}, {p.y:.1f}) 附近 {self.lost_radius:.0f} m 内重新搜索")
+        return True
 
     def here(self):
         """(floor, [x, y]) a route may start from; ValueError while there is none"""
@@ -471,6 +512,13 @@ class Navigator:
             return self._with_vision(out)
         if self.vision_rivals is not None:
             out["reason"] = f"激光有 {len(self.vision_rivals)} 处位置吻合，正在用相机分辨"
+        if now - self.init_started > self.init_timeout and self.lost_stage == "near":
+            self.lost_stage = "floor"                   # not near the last pose: the whole floor
+            self.search_job = None                      # a near search still running is dropped (it only reads)
+            self.start, self.search_radius = (self.start[0], None, None), None
+            self.init_started, self.init_why, self.vision_rivals = now, "", None
+            self.notes.append(f"附近 {self.lost_radius:.0f} m 内没有找到：改为在 {self.start[0]} 整层搜索")
+            return self._with_vision(out)
         if now - self.init_started > self.init_timeout:
             self.failed = f"{self.init_timeout:.0f} 秒内未能确定起点：{self.init_why or '没有可用的激光数据'}"
             out["reason"] = self.failed
@@ -493,22 +541,25 @@ class Navigator:
             self.vision.hold()                          # the picture of now, for asking about the search's rivals
         hint = self.start[1] if self.search_radius is not None else None
         points = horizontal_slice(scan[0], state.rpy[0], state.rpy[1], self.body_height)
+        # the same lidar in 3D, for telling apart the places the 2D slice cannot (Localizer.verify3d)
+        cloud = level(scan[0], state.rpy[0], state.rpy[1]) if self.localizer.can_match3d() else None
         if self.search_in_thread:
             if self.localizer.can_match(self.start[0]):
                 self.localizer._matcher(self.start[0])  # built here, not on the worker (one owner of the cache)
             odom = (tuple(state.position), float(state.rpy[2]))
             job = {"odom": odom, "result": None}
 
-            def work(job=job, points=points, hint=hint, radius=self.search_radius):
+            def work(job=job, points=points, hint=hint, radius=self.search_radius, cloud=cloud):
                 try:
-                    job["result"] = self.localizer.search_start(points, hint, radius)
+                    job["result"] = self.localizer.search_start(points, hint, radius, cloud, self.body_height)
                 except Exception as exc:            # a failed search is an answer, never a dead loop
                     job["result"] = (Match(False, why=f"搜索出错：{exc!r}"), 0)
             job["thread"] = threading.Thread(target=work, name="start-search", daemon=True)
             self.search_job = job
             job["thread"].start()
             return self._with_vision(out)
-        m = self.localizer.initialize(points, hint, self.search_radius)
+        m = self.localizer.apply_start(self.localizer.search_start(points, hint, self.search_radius, cloud,
+                                                                   self.body_height), self.localizer.odom)
         return self._with_vision(self._start_answer(m, state, out))
 
     def _start_answer(self, m, state, out):
@@ -516,6 +567,8 @@ class Navigator:
         self.init_why = m.why
         out["init"] = {"ok": m.ok, "x": m.x, "y": m.y, "yaw": m.yaw, "inliers": m.inliers, "rms": m.rms,
                        "points": m.points, "why": m.why}
+        if self.localizer.stats.get("verify3d"):
+            out["init"]["verify3d"] = self.localizer.stats["verify3d"]
         if not m.ok and m.rivals:
             out["init"]["rivals"] = [list(r) for r in m.rivals]
             self._vision_ask_start(m, state)
@@ -547,11 +600,21 @@ class Navigator:
         out = self._step()
         if self.watchdog is not None:
             self.watchdog.beat(self.gate.armed, any(out.get("sent", ())))
+        st = self.last_state
+        if st is not None:
+            # what the pose was made from, for reading a log afterwards (2026-11-30: a heading 12 degrees off after a
+            # spin had to be re-recorded on the robot because the log had none of this)
+            out["imu"] = [round(float(v), 4) for v in st.rpy]
+            if getattr(st, "gyro", None) is not None:
+                out["gyro"] = [round(float(v), 4) for v in st.gyro]
+            out["odom"] = [round(float(v), 4) for v in st.position]
+        if self.located and self.match_ok_at is not None:
+            out["match_age_s"] = round(self.clock() - self.match_ok_at, 2)
         return out
 
     def _step(self):
         now = self.clock()
-        state = self.robot.read()
+        state = self.last_state = self.robot.read()
         if state is None:
             self.gate.filter(Command(), None, now)
             self._send(0.0, 0.0, 0.0)
@@ -563,6 +626,8 @@ class Navigator:
         if match is not None and match.ok:
             pose = self.localizer.update(state.position, state.rpy[2])
         self.pose = pose
+        if self._lost(match, now):
+            return self._localize_start(state, now)
         self._vision_track(state, now, pose)
         if self.follower is None or self.paused:
             return self._with_vision(self._hold(state, now, pose, match))

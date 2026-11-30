@@ -561,3 +561,91 @@ def test_routes_are_planned_in_a_process_of_its_own(demo):
         s.close()
     finally:
         worker.close()
+
+
+def _events(s):
+    return [e["text"] for e in s.snapshot()["events"]]
+
+
+def test_a_lost_pose_is_noticed_disarms_and_is_found_again_nearby(demo):
+    """2026-11-30: carried by hand, the robot's pose stayed 7 m off on the page while every match was refused"""
+    s, robot, clock = located(demo)
+    ticks(s, clock, 2.0)
+    s.arm({"confirm": ARM_WORD})
+    assert s.nav.located and s.snapshot()["armed"]
+    robot.x, robot.yaw = robot.x + 3.0, robot.yaw + 0.6  # carried 3 m and turned: the odometry did not see it
+    assert ticks(s, clock, 15, until=lambda: not s.nav.located)
+    snap = s.snapshot()
+    assert not snap["armed"] and "定位丢失" in snap["tripped"] and any("定位丢失" in t for t in _events(s))
+    with pytest.raises(ValueError):
+        s.arm({"confirm": ARM_WORD})                    # nothing to walk on while lost
+    assert ticks(s, clock, 60, until=lambda: s.nav.located)
+    p = s.nav.pose
+    assert math.hypot(p.x - robot.x, p.y - robot.y) < 0.3
+    assert s.nav.localizer.stats["lost"] == 1
+    ticks(s, clock, 10)                                 # tracking again: not lost a second time
+    assert s.nav.located and s.nav.localizer.stats["lost"] == 1
+    s.close()
+
+
+def test_a_lost_pose_far_away_is_found_on_the_whole_floor(demo):
+    s, robot, clock = located(demo)
+    ticks(s, clock, 2.0)
+    robot.x, robot.yaw = 10.0, robot.yaw + 0.6          # 8.5 m away, beyond the near search
+    assert ticks(s, clock, 15, until=lambda: not s.nav.located)
+    assert ticks(s, clock, 200, until=lambda: s.nav.located), _events(s)[-3:]
+    assert any("整层搜索" in t for t in _events(s))
+    p = s.nav.pose
+    assert math.hypot(p.x - robot.x, p.y - robot.y) < 0.3
+    s.close()
+
+
+def test_a_walk_that_loses_its_pose_stops_and_waits_for_go(demo):
+    s, robot, clock = located(demo)
+    s.arm({"confirm": ARM_WORD})
+    s.go({"goal": GOAL_F1})
+    ticks(s, clock, 2.0)
+    assert s.snapshot()["running"]
+    robot.x, robot.yaw = robot.x + 2.0, robot.yaw + 0.5  # pushed and turned
+    assert ticks(s, clock, 15, until=lambda: not s.nav.located)
+    stops = robot.stops
+    assert ticks(s, clock, 60, until=lambda: s.nav.located)
+    ticks(s, clock, 3.0)
+    snap = s.snapshot()
+    assert not snap["running"] and not snap["armed"] and robot.cmd == (0.0, 0.0, 0.0) and robot.stops >= stops
+    s.arm({"confirm": ARM_WORD})
+    s.go({"goal": GOAL_F1})
+    assert ticks(s, clock, 120, until=lambda: s.snapshot()["finished"])
+    assert math.hypot(robot.x - 10.0, robot.y - 6.5) < 0.5
+    s.close()
+
+
+def test_a_pose_that_still_fits_where_it_is_is_not_lost(demo):
+    """refused matches that settle on the pose itself (a box hiding the walls) are no sign of a lost pose. The price:
+    carried straight along a corridor, the scan fits just as well 2 m further on (the corridor's own ambiguity), so
+    that is not noticed by the lidar either."""
+    s, robot, clock = located(demo)
+    ticks(s, clock, 2.0)
+    robot.x += 2.0
+    assert not ticks(s, clock, 15, until=lambda: not s.nav.located)
+    s.close()
+
+
+def test_the_whole_floor_fallback_also_happens_with_the_search_on_a_thread(demo):
+    """on the robot the start search runs on a thread, so a search job is nearly always in flight when the near
+    search times out (2026-11-30: the fallback never happened and the search just failed)"""
+    s, robot, clock = located(demo)
+    s.nav.search_in_thread = True
+    ticks(s, clock, 2.0)
+    robot.x, robot.yaw = 10.0, robot.yaw + 0.6
+    assert ticks(s, clock, 15, until=lambda: not s.nav.located)
+    import time as _time
+    for _ in range(400):                                # real time for the worker threads, sim time for the rest
+        s.touch()
+        s.tick()
+        clock.t += s.period * 4
+        _time.sleep(0.01)
+        if any("整层搜索" in t for t in _events(s)):
+            break
+    assert any("整层搜索" in t for t in _events(s)) and not s.nav.failed
+    s.close()

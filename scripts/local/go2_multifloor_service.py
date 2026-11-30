@@ -535,7 +535,10 @@ class Service:
             if self.vision is not None:
                 self.vision.close()
             if self.planner is not None:
-                self.planner.close()
+                try:
+                    self.planner.close()
+                except Exception as exc:                # never let it cut the rest of the shutdown short
+                    print("规划进程关闭出错：", repr(exc))
             if self.log is not None:
                 self.log.close()
 
@@ -888,25 +891,77 @@ def _plan_job(site, start, goal):
     return _PLAN_SITES[site].plan(start, goal)
 
 
+def _plan_serve(conn, folders, allow_down):
+    """the worker process: load the maps, then answer (site, start, goal) with ("ok", route) / ("error", exception)"""
+    _plan_init(folders, allow_down)
+    conn.send(("ok", None))
+    while True:
+        try:
+            req = conn.recv()
+        except (EOFError, OSError):
+            return
+        if req is None:
+            return
+        try:
+            conn.send(("ok", _plan_job(*req)))
+        except Exception as exc:                        # no route, unknown site: the caller gets the exception
+            conn.send(("error", exc))
+
+
 class PlanWorker:
-    """Building.plan of each site in one worker process (spawned, so nothing of the DDS threads is inherited)"""
+    """Building.plan of each site in one worker process (spawned, so nothing of the DDS threads is inherited). A plain
+    Process and a Pipe: ProcessPoolExecutor hangs at exit on the dock's Python 3.8."""
 
     def __init__(self, folders, allow_down=False, timeout=30.0):
-        import concurrent.futures
         import multiprocessing
 
-        self.timeout = timeout
-        self.pool = concurrent.futures.ProcessPoolExecutor(
-            1, mp_context=multiprocessing.get_context("spawn"), initializer=_plan_init,
-            initargs=({k: str(v) for k, v in folders.items()}, allow_down))
-        self.pool.submit(int).result(timeout=180)       # start it (and load the maps) now, not on the first plan
+        self.folders, self.allow_down, self.timeout = {k: str(v) for k, v in folders.items()}, allow_down, timeout
+        self.ctx = multiprocessing.get_context("spawn")
+        self.lock = threading.Lock()                    # one request at a time
+        self.proc = self.conn = None
+        self._start()
+
+    def _start(self):
+        self.conn, child = self.ctx.Pipe()
+        self.proc = self.ctx.Process(target=_plan_serve, args=(child, self.folders, self.allow_down), daemon=True,
+                                     name="plan-worker")
+        self.proc.start()
+        child.close()
+        self._answer(180.0)                             # the maps are loaded now, not on the first plan
+
+    def _answer(self, timeout):
+        if not self.conn.poll(timeout):
+            self._stop()                                # a late answer would be taken for the next request's
+            raise TimeoutError(f"规划进程 {timeout:.0f} 秒没有回应")
+        kind, value = self.conn.recv()
+        if kind == "error":
+            raise value
+        return value
 
     def __call__(self, site, start, goal):
-        return self.pool.submit(_plan_job, site, (start[0], list(start[1])), (goal[0], list(goal[1]))).result(
-            timeout=self.timeout)
+        with self.lock:
+            if self.proc is None or not self.proc.is_alive():
+                self._start()
+            self.conn.send((site, (start[0], list(start[1])), (goal[0], list(goal[1]))))
+            return self._answer(self.timeout)
+
+    def _stop(self):
+        if self.proc is None:
+            return
+        try:
+            self.conn.send(None)
+        except (OSError, ValueError):
+            pass
+        self.proc.join(2.0)
+        if self.proc.is_alive():
+            self.proc.terminate()
+            self.proc.join(1.0)
+        self.conn.close()
+        self.proc = self.conn = None
 
     def close(self):
-        self.pool.shutdown(wait=False, cancel_futures=True)
+        with self.lock:
+            self._stop()
 
 
 def load_sites(folders, fake=False, error=None):

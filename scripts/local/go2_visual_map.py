@@ -97,6 +97,10 @@ def main():
     p.add_argument("--keypoints", type=int, default=1024)
     p.add_argument("--device", default="cuda")
     p.add_argument("--threads", type=int, default=8)
+    p.add_argument("--net", default="onnx", choices=["onnx", "torch"],
+                   help="XFeat: the exported ONNX model (onnxruntime), or the same network in PyTorch on --device "
+                        "with r1_xfeat's numpy keypoint selection (go2_xfeat_torch; float32, equal to ONNX to 1e-4). "
+                        "torch is for an environment with gsplat but no onnxruntime")
     a = p.parse_args()
     building = Building.load(a.site / "building")
     floor = a.floor or next(iter(building.floors))
@@ -105,13 +109,18 @@ def main():
     print(f"{len(poses)} 个位姿（{len(poses) // a.headings} 个位置 × {a.headings} 个朝向），虚拟相机 {cam.size}，"
           f"离地 {cam.height} m，俯仰 {math.degrees(cam.pitch):.1f}°")
     scene = GaussianScene(a.ply, a.device)
-    net = XFeatNet.from_file(a.model, n=a.keypoints, threads=a.threads)
+    if a.net == "torch":
+        from go2_xfeat_torch import load_xfeat
+
+        net = load_xfeat(n=a.keypoints, device="cuda" if a.device.startswith("cuda") else "cpu", post="cpu")
+    else:
+        net = XFeatNet.from_file(a.model, n=a.keypoints, threads=a.threads)
     t0 = time.time()
     db = build(scene, net, cam, poses, building.floors[floor].elevation, a.keypoints)
     out = a.site / "visual"
     out.mkdir(parents=True, exist_ok=True)
     np.savez(out / "db.npz", **db)
-    meta = dict(feature="xfeat 384x288 (exported graph, onnxruntime)", model=a.model.name, ply=str(a.ply),
+    meta = dict(feature="xfeat 384x288 (" + ("PyTorch, float32" if a.net == "torch" else "exported graph, onnxruntime") + ")", model=a.model.name, ply=str(a.ply),
                 camera=cam.to_dict(), floor=floor, floor_z=building.floors[floor].elevation, spacing=a.spacing,
                 headings=a.headings, pictures=len(poses), keypoints_mean=float(db["count"].mean()),
                 with_3d_mean=float(np.isfinite(db["xyz"][..., 0]).sum(1).mean()), seconds=round(time.time() - t0, 1))

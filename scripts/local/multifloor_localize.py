@@ -389,9 +389,13 @@ class Localizer:
             return Match(False, why="该楼层没有墙体栅格，无法自动定位，请给出起点位姿")
         return self.apply_start(self.search_start(points, hint, radius), self.odom)
 
-    def search_start(self, points, hint=None, radius=None):
+    def search_start(self, points, hint=None, radius=None, cloud=None, body_height=0.30):
         """the slow part of initialize(): the search alone, no state changes -> (Match, number of candidate places).
-        Safe on another thread while the caller keeps calling update()."""
+        Safe on another thread while the caller keeps calling update() (but not scan3d(): it shares the 3D matcher;
+        the navigator only searches while the pose is unknown, when there is no scan3d).
+        cloud: the levelled 3D lidar of the same moment (body frame, origin at the base `body_height` above the
+        ground): when the 2D slice leaves several places that fit as well, each is registered in 3D against the
+        building's point map and the ones that fit clearly worse are dropped (verify3d)."""
         floor_id = self.start[0]
         if not self.can_match(floor_id):
             return Match(False, why="该楼层没有墙体栅格，无法自动定位，请给出起点位姿"), 0
@@ -401,7 +405,43 @@ class Localizer:
         xy = np.asarray(f.origin) + cells * f.resolution
         if hint is not None and radius is not None:
             xy = xy[np.linalg.norm(xy - np.asarray(hint, float), axis=1) <= radius]
-        return self._matcher(floor_id).search(points, xy), int(len(xy))
+        m = self._matcher(floor_id).search(points, xy)
+        self.stats["verify3d"] = None
+        if not m.ok and len(m.rivals) > 1 and cloud is not None and self.can_match3d():
+            m = self.verify3d(m, cloud, body_height, floor_id)
+        return m, int(len(xy))
+
+    def verify3d(self, m: Match, cloud, body_height, floor_id, margin=0.04, max_shift=0.8,
+                 max_turn=math.radians(10)) -> Match:
+        """the 2D search's rivals, each registered in 3D (the whole levelled cloud against the building's point map,
+        from that rival): a rival whose 3D match fails, moves far, or fits `margin` worse (share of points on the
+        map) than the best one is dropped. One left: that is the start (m.ok, pose refined in 3D). Several: they
+        stay rivals (for the camera), best 3D fit first.
+        Measured on the robot 2026-11-30, office scan, 13 look-alike places of the 2D search (2D 0.82-0.92 vs 0.994
+        at the true place): 3D 0.962 at the true place, at most 0.895 elsewhere."""
+        if self.cloud_matcher is None:
+            self.cloud_matcher = CloudMatcher(self.building.cloud)
+        ground = self.building.floors[floor_id].elevation
+        fits, tried = [], []
+        for x, y, yaw, inl in m.rivals:
+            r = self.cloud_matcher.match(cloud, Pose(x, y, ground + body_height, yaw))
+            tried.append({"at": [round(x, 2), round(y, 2)], "ok": bool(r.ok), "inliers": round(float(r.inliers), 3),
+                          "rms": round(float(r.rms), 3), "shift": round(float(r.shift), 2),
+                          "turn_deg": round(math.degrees(r.turn), 1), "why": r.why})
+            if r.ok and r.shift <= max_shift and r.turn <= max_turn:
+                fits.append((r.inliers, r, inl))
+        self.stats["verify3d"] = {"rivals": len(m.rivals), "points": int(len(cloud)), "tried": tried}
+        if not fits:
+            return m                                    # 3D says nothing: leave it to the camera / the operator
+        fits.sort(key=lambda f: -f[0])
+        kept = [f for f in fits if f[0] >= fits[0][0] - margin]
+        if len(kept) == 1:
+            r = kept[0][1]
+            return Match(True, r.x, r.y, r.yaw, rms=r.rms, inliers=kept[0][2], points=m.points,
+                         why="", z=r.z)
+        rivals = [(f[1].x, f[1].y, f[1].yaw, f[2]) for f in kept]
+        return Match(False, rivals[0][0], rivals[0][1], rivals[0][2], rms=m.rms, inliers=m.inliers, points=m.points,
+                     why=f"二维有 {len(m.rivals)} 处吻合，三维核对后还剩 {len(kept)} 处：请给出大致位置", rivals=rivals)
 
     def apply_start(self, found, odom):
         """the rest of initialize(): the answer of search_start() for a scan taken at odometry sample `odom`
@@ -431,6 +471,14 @@ class Localizer:
             self.aligner = self.candidate
             self._fixed()
         return m
+
+    def lose(self, floor_id):
+        """the pose is lost: forget it (and the start), so that a new start search can find it on floor_id"""
+        self.start = (floor_id, None, None)
+        self.aligner = self.candidate = None
+        self.agreed, self.rivals, self.recovery = 0, [], None
+        self.fixed_at, self.turned = None, 0.0
+        self.stats["lost"] = self.stats.get("lost", 0) + 1
 
     def rival_poses(self, odom_xyz, odom_yaw):
         """where each rival of the last ambiguous initialize() puts the robot at this odometry sample"""
