@@ -204,13 +204,14 @@ class ObstacleGuard:
                                         # m/s often stall within 2 s, 0.20 kept walking), so a slower command may
                                         # never reach the stop
     max_curvature: float = 1.5          # drops and holes are looked for along the arc the robot is turning on
-    near: float = 0.40                  # obstacles and drops count from this far ahead of the base: nearer is the
+    near: float = 0.20                  # obstacles and drops count from this far ahead of the base: nearer is the
                                         # robot's own front legs and the lidar's near-field noise under its head (it
                                         # cannot see the floor there). 2026-12-02 at 0.6 m/s: 13 obstacles appearing
                                         # out of nothing at 0.27 m while walking (0.4 m/s: 1) and 364 steps of
                                         # "drop at 0.30 m" following the robot down the corridor (0.4 m/s: 3); up the
                                         # corridor it stood still 48% of the time. Anything real is stopped for at
-                                        # stop_distance (0.75 m), well before it gets this near
+                                        # stop_distance (0.75 m), well before it gets this near. First 0.40 m;
+                                        # 0.20 m since the evening of 2026-12-02 (operator's choice: less blind)
 
     def check(self, points_level, cloud_age=0.0, grade=0.0, riser=0.0, curvature=0.0, arc=False) -> Obstacle:
         """points_level: levelled body frame. grade: rise per metre ahead (stairs up > 0, down < 0); riser: step

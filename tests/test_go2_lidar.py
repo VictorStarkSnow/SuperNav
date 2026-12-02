@@ -156,17 +156,17 @@ def test_an_edge_ahead_stops_the_robot():
 
 def test_points_right_in_front_of_the_base_are_the_robot_itself():
     """2026-12-02 at 0.6 m/s: the front legs and near-field noise under the lidar read as an obstacle at 0.27 m and
-    a drop at 0.30 m, stopping the robot again and again; from `near` (0.40 m) on everything counts as before"""
+    a drop at 0.30 m, stopping the robot again and again; from `near` (0.20 m) on everything counts as before"""
     g = ObstacleGuard(body_height=0.30)
-    legs = box(0.20, 0.32, -0.15, 0.15, -0.28, -0.12)            # 2-18 cm above the floor, 0.20-0.32 m ahead
-    below = box(0.26, 0.34, -0.10, 0.10, -0.50, -0.50, 0.02)     # 0.2 m below the floor, 0.26-0.34 m ahead
+    legs = box(0.08, 0.18, -0.15, 0.15, -0.28, -0.12)            # 2-18 cm above the floor, 0.08-0.18 m ahead
+    below = box(0.10, 0.18, -0.10, 0.10, -0.50, -0.50, 0.02)     # 0.2 m below the floor, 0.10-0.18 m ahead
     assert g.check(np.vstack([floor_ahead(), legs, below])).state == "clear"
     assert g.check(np.vstack([floor_ahead(), legs]), curvature=1.0, arc=True).state == "clear"
-    o = g.check(np.vstack([floor_ahead(), box(0.42, 0.50, -0.1, 0.1, -0.3, 0.3)]))
+    o = g.check(np.vstack([floor_ahead(), box(0.22, 0.30, -0.1, 0.1, -0.3, 0.3)]))
     assert o.state == "stop" and o.kind == "obstacle"
     o = ObstacleGuard(body_height=0.30, hole_range=(0.0, 0.0)).check(     # the drop alone (no hole test)
-        np.vstack([floor_ahead(x1=0.45), box(0.45, 3.0, -0.5, 0.5, -0.50, -0.50, 0.05)]))
-    assert o.state == "stop" and o.kind == "drop" and o.distance < 0.5
+        np.vstack([floor_ahead(x1=0.25), box(0.25, 3.0, -0.5, 0.5, -0.50, -0.50, 0.05)]))
+    assert o.state == "stop" and o.kind == "drop" and o.distance < 0.3
     assert ObstacleGuard(body_height=0.30, near=0.05).check(np.vstack([floor_ahead(), legs])).state == "stop"
 
 

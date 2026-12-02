@@ -82,7 +82,7 @@ REAL_FOLLOWER = dict(walk_speed=0.6, stair_speed=0.45, stair_down_speed=0.2, max
                      stair_back_max_err=2.0,  # ... further round (up to ~115 deg): back off while turning (2026-12-02:
                                               # facing the side of the second flight it stood 13 s, not turning)
                      landing_align=0.5,     # on the landing: face the next flight (at max_wz) before stepping on it
-                     stair_exit=0.4,        # off the last step straight, 0.4 m on, before the floor route turns it
+                     stair_exit=0.3,        # off the last step straight, 0.3 m on, before the floor route turns it
                      stair_straight=True,   # on the steps steer along the flight, not round the landing's corner
                      stall_recover=1)       # stuck on the stairs: once StopMove + BalanceStand and try again, then fault
 
