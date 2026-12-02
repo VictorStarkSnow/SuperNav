@@ -155,13 +155,16 @@ class DepthObstacles:
         blank[inside] = d == 0
         return seen, blank
 
-    def points(self, position, rpy, window=None):
+    def points(self, position, rpy, window=None, memory=True):
         """-> (newest frame + memory in the body frame at this odometry pose, time the newest frame was taken) or
-        None. window: unused (the lidar's signature)."""
+        None. window: unused (the lidar's signature). memory=False: the newest frame only. On stairs the memory is
+        wrong: the step faces it holds stand right in front of a robot that climbs them, while the odometry
+        height lags (2026-11-30: "0.22 m ahead", where the camera 0.47 m ahead of the base cannot see, held the
+        robot on the first step)."""
         with self.lock:
             if self.frame is None:
                 return None
-            pts = np.vstack([self.frame[1], self.memory])
+            pts = np.vstack([self.frame[1], self.memory]) if memory else self.frame[1]
             return (pts - np.asarray(position, float)) @ rotation(*rpy), self.frame[0]
 
     def rate(self, span=2.0):

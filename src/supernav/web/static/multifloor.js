@@ -2,6 +2,8 @@
 const $ = (id) => document.getElementById(id);
 const canvas = $("navigation"), ctx = canvas.getContext("2d");
 let layouts = {}, scene = "demo", floor = null, start = null, goal = null, route = null;
+let goal2 = null;   // real: the second goal, reached after `goal` (终点 1 → 终点 2)
+const samePlace = (a, b) => !!(a && b && a.floor === b.floor && Math.hypot(a.position[0] - b.position[0], a.position[1] - b.position[1]) < 1e-6);
 let live = null, replay = null, timer = null, view = null;
 // real-robot mode (go2_multifloor_service.py behind /api/go2real/)
 let mode = "sim", realLayout = null, real = null, realTimer = null, realRouteVersion = -1, realFloorSeen = null, realError = "";
@@ -62,6 +64,11 @@ function line(points, color, width, dash) {
   ctx.strokeStyle = color; ctx.lineWidth = width; ctx.setLineDash(dash || []); ctx.lineJoin = "round"; ctx.stroke();
   ctx.setLineDash([]);
 }
+function label(place, text) {
+  const [u, v] = px(place[0], place[1]);
+  ctx.font = "bold 13px system-ui"; ctx.lineWidth = 3; ctx.strokeStyle = "#fff"; ctx.strokeText(text, u + 8, v - 8);
+  ctx.fillStyle = "#10191c"; ctx.fillText(text, u + 8, v - 8);
+}
 function dot(place, color, radius) {
   const [u, v] = px(place[0], place[1]);
   ctx.beginPath(); ctx.arc(u, v, radius, 0, 2 * Math.PI); ctx.fillStyle = color; ctx.fill();
@@ -117,7 +124,8 @@ function draw() {
     dot(start.position, "#5fd38d", 7);
     if (mode === "real" && $("start-mode").value === "pose") arrow(start.position, Number($("start-yaw").value) * Math.PI / 180, "#5fd38d", 22);
   }
-  if (goal && goal.floor === floor) dot(goal.position, "#ffbf00", 7);
+  if (goal && goal.floor === floor) { dot(goal.position, "#ffbf00", 7); if (mode === "real" && goal2) label(goal.position, "1"); }
+  if (mode === "real" && goal2 && goal2.floor === floor) { dot(goal2.position, "#ff8a3d", 7); label(goal2.position, "2"); }
   if (mode === "real") {
     if (real && real.pose) {
       const [x, y, z, yaw] = real.pose;
@@ -142,7 +150,8 @@ function tabs() {
 }
 
 function places() {
-  $("places").textContent = `起点：${fmt(start)}　终点：${fmt(goal)}`;
+  $("places").textContent = mode === "real" && goal2 ? `起点：${fmt(start)}　终点 1：${fmt(goal)}　终点 2：${fmt(goal2)}`
+    : `起点：${fmt(start)}　终点：${fmt(goal)}`;
 }
 
 function selectScene(name) {
@@ -215,7 +224,8 @@ canvas.onclick = (event) => {
   if (dragged) { dragged = false; return; }          // the end of a drag or pinch, not a pick
   const [u, v] = canvasPoint(event);
   const place = { floor, position: [view.x0 + (u - view.ox) / view.scale, view.y0 + (view.oy - v) / view.scale] };
-  if (document.querySelector("input[name=pick]:checked").value === "start") start = place; else goal = place;
+  const pick = document.querySelector("input[name=pick]:checked").value;
+  if (pick === "start") start = place; else if (pick === "goal2") goal2 = place; else goal = place;
   route = null; $("run").disabled = true; $("segments").replaceChildren();
   if (mode === "real") realRouteVersion = -1;
   places(); draw(); if (mode === "real") realButtons();
@@ -414,7 +424,7 @@ async function setMode(next) {
     tabs(); places(); draw(); poll(); simLoad();
     return;
   }
-  start = goal = route = null; realRouteVersion = -1; realFloorSeen = null;
+  start = goal = goal2 = route = null; realRouteVersion = -1; realFloorSeen = null;
   $("nav-status").textContent = "先设起点：选楼层，在地图上点起点（或选激光搜索），再点终点。";
   places();
   if (!realLayout) await loadRealLayout();
@@ -432,7 +442,7 @@ async function loadRealLayout() {
       pick.id = "real-site";
       pick.replaceChildren(...s.sites.map((name) => Object.assign(document.createElement("option"), { value: name, textContent: name, selected: name === s.site })));
       pick.onchange = () => realAction("site", { name: pick.value }, async () => {
-        realLayout = null; start = goal = route = null; realRouteVersion = -1; places(); $("segments").replaceChildren();
+        realLayout = null; start = goal = goal2 = route = null; realRouteVersion = -1; places(); $("segments").replaceChildren();
         await loadRealLayout(); floor = realLayout && realLayout.floors.length ? realLayout.floors[0].id : null; if (floor) tabs();
       });
       const label = document.createElement("label");
@@ -499,7 +509,7 @@ function realFacts() {
   }
   const s = real.service;
   rows.push(["看门狗", s.watchdog ? (real.watchdog.problem || "正常") : (s.watchdog_note || "无"), s.watchdog && real.watchdog.problem ? "bad" : ""]);
-  rows.push(["网页心跳", `${real.heartbeat_age_s.toFixed(1)} s 前（超过 ${s.heartbeat_s} s 停止）`]);
+  rows.push(["网页心跳", `${real.heartbeat_age_s.toFixed(1)} s 前（${s.heartbeat_s > 0 ? `超过 ${s.heartbeat_s} s 停止` : "保护已关闭：网页断开不会停"}）`]);
   fact($("robot-facts"), rows);
   const n = [];
   n.push(["起点", real.start ? `${real.start.floor} ` + (real.start.position ? vec(real.start.position) : "整层搜索") + (real.start.search_radius ? ` 附近 ${real.start.search_radius} m` : "") : "未设"]);
@@ -560,6 +570,7 @@ function realButtons() {
   $("go").textContent = walk ? "开始导航" : "开始演练";
   $("disarm").disabled = !(real && real.armed);
   $("set-start").disabled = !!running || !ready;
+  $("relocalize").disabled = !ready;
   $("real-plan").disabled = !ready || !goal;
   $("real-clear").disabled = !real || !!running;
 }
@@ -665,6 +676,7 @@ async function realPoll() {
     if (!realLayout) throw new Error(realError);
     real = await api("/api/go2real/state");
     realError = "";
+    if (goal2 && samePlace(real.goal, goal2)) { goal = goal2; goal2 = null; places(); draw(); }   // on to goal 2
     if (real.route_version !== realRouteVersion) {
       const r = await api("/api/go2real/route");
       realRouteVersion = r.version;
@@ -706,13 +718,25 @@ $("set-start").onclick = () => {
       : { floor, position: start.position, yaw_deg: Number($("start-yaw").value) };
   realAction("start", body, () => { if (m === "floor") start = null; route = null; realRouteVersion = -1; places(); $("segments").replaceChildren(); });
 };
+// one click: forget the pose and search the whole floor whose map is shown (2026-12-01: was the robot's floor
+// first, but after a fall or a carry that floor is stale; the operator picks the floor tab); the service disarms
+// and stops the robot first
+$("relocalize").onclick = () => {
+  const f = floor;
+  if (!f) { $("run-status").textContent = "先选楼层"; return; }
+  if (real && real.armed && !confirm(`全局重定位会解除 ARM、停止当前导航，并在 ${f} 整层重新搜索位置。继续？`)) return;
+  realAction("start", { floor: f, position: null }, () => {
+    start = null; route = null; realRouteVersion = -1; places(); $("segments").replaceChildren();
+    $("run-status").textContent = `在 ${f} 整层重新定位中：请让机器人原地慢转一圈`;
+  });
+};
 $("real-plan").onclick = () => {
   if (!goal) { $("run-status").textContent = "先在地图上点终点"; return; }
   const body = { goal };
   if (!(real && real.located) && start) body.start = { floor: start.floor, position: start.position };
   realAction("plan", body, (r) => { route = r; describe(r); draw(); });
 };
-$("real-clear").onclick = () => realAction("clear", {}, () => { goal = null; route = null; places(); $("segments").replaceChildren(); });
+$("real-clear").onclick = () => realAction("clear", {}, () => { goal = goal2 = null; route = null; places(); $("segments").replaceChildren(); });
 $("arm").onclick = () => {
   if (!confirm("确认：机器人已站立、周围无人、遥控器在手？ARM 后点“开始导航”机器人就会走。")) return;
   realAction("arm", { confirm: real.service.arm_word });
@@ -721,7 +745,7 @@ $("go").onclick = () => {
   const target = goal || (real && real.goal);
   if (!target) { $("run-status").textContent = "先在地图上点终点"; return; }
   realFloorSeen = null;                                       // show the robot's floor again
-  realAction("go", { goal: target });
+  realAction("go", goal2 && !samePlace(goal2, target) ? { goal: target, then: [goal2] } : { goal: target });
 };
 $("stop").onclick = () => realAction("stop");
 $("disarm").onclick = () => realAction("disarm");

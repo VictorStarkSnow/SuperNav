@@ -113,7 +113,9 @@ def test_guard_stops_before_the_stairwell_edge_with_the_emulated_lidar():
                 assert o.kind in kinds
                 break
         assert stopped_at is not None and 0.6 <= stopped_at <= 1.0
-    for x in np.arange(2.0, 6.0, 0.25):                           # open floor of F2, facing +x
+    # open floor of F2, facing +x, up to the wall at x ~5 (closer than ~0.45 m the base would be in reach of it: the
+    # guard has long stopped the robot, and points nearer than its `near` are the robot itself)
+    for x in np.arange(2.0, 4.75, 0.25):
         pts = voxel_downsample(np.vstack([lidar(d, np.array([x, 6.5, 3.37]), _yaw(0.0)) for _ in range(3)]), 0.05)
         assert guard.check(pts).kind not in ("hole", "drop")
 

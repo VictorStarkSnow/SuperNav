@@ -418,12 +418,15 @@ def _inside(px, py, half, margin):
 
 
 def sweep_hazard(views, local: LocalMap | None, pose, vy, wz, now, horizon=0.5, max_angle=0.35, min_angle=0.15,
-                 body=BODY_HALF, margin=0.05):
+                 body=BODY_HALF, margin=0.05, min_height=None):
     """-> "" when the body rectangle (+margin) turning at wz (and/or stepping sideways at vy) for the next `horizon`
     seconds (turn clipped to [min_angle, max_angle] rad) meets nothing, else what it would hit. Looks at the current
     points of every view (with its guard's obstacle and drop rules) and at the hazards the local map remembers
     (things beside and behind the robot the lidar may not see now). Points already inside the rectangle are
-    ignored (self returns; nothing can be there)."""
+    ignored (self returns; nothing can be there). min_height: count points only this high above the robot's ground
+    or higher (at least the guard's own min_height): on and next to stairs the steps around the robot are not
+    obstacles to a turn (2026-12-02: the robot stood 18-21 s on the landing and at the foot of the stairs, every
+    turn "would hit" the steps beside it), the walls still are."""
     pts, weights = [], []                     # a point counts half, a remembered cell fully: 1 is a hit
     for v in views or ():
         if v is None or v.points is None or not len(v.points):
@@ -431,7 +434,7 @@ def sweep_hazard(views, local: LocalMap | None, pose, vy, wz, now, horizon=0.5, 
         p = np.asarray(v.points, float).reshape(-1, 3)
         g = v.guard
         h = p[:, 2] + g.body_height
-        bad = (h > g.min_height) & (h < g.max_height)
+        bad = (h > max(g.min_height, min_height or 0.0)) & (h < g.max_height)
         if v.drops and getattr(g, "drop_check", False):
             bad |= h < -g.drop_height
         q = p[bad & (np.hypot(p[:, 0], p[:, 1]) < 1.0), :2]

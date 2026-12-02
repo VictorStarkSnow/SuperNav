@@ -69,9 +69,22 @@ from multifloor_map import Building
 from multifloor_nav import Command, RouteFollower, wrap
 
 ROOT = Path(__file__).resolve().parents[2]
-# Slower than the simulation: the built-in controller, a person next to the robot. Stall recovery (walking
-# backwards on stairs) stays off on the real robot: a stall is a fault and the operator decides.
-REAL_FOLLOWER = dict(walk_speed=0.4, stair_speed=0.3, stair_down_speed=0.2, max_wz=0.6, stall_s=6.0, stall_retries=0)
+# Slower than the simulation: the built-in controller, a person next to the robot. Backing off after a stall
+# (walking backwards on stairs) stays off on the real robot; one re-stand in place (stall_recover: StopMove +
+# BalanceStand, Navigator._recover) is tried first, then a stall is a fault and the operator decides.
+# 2026-12-02: on the steps the Go2's own gait slowed to a halt at 0.3 m/s commanded (its reported speed fell to
+# 0.07, then 0 and it stood still under further commands); driven by the remote at 0.42 up / 0.55 backing down it
+# climbed fine. Hence 0.45 up and stair_creep 0.3 (--stairs-speed / --stairs-creep / --stairs-back-speed).
+# On floors 0.6 m/s (was 0.4 until 2026-12-02, at the operator's request; --walk-speed), the SafetyGate's max_vx.
+REAL_FOLLOWER = dict(walk_speed=0.6, stair_speed=0.45, stair_down_speed=0.2, max_wz=0.6, stall_s=6.0, stall_retries=0,
+                     step_max_wz=0.12,      # turning on the steps (2026-12-01: 0.3 rad/s going down rolled it over)
+                     stair_creep=0.3,       # ... and walk on while turning there (2026-12-02: standing, it never turned)
+                     stair_back_max_err=2.0,  # ... further round (up to ~115 deg): back off while turning (2026-12-02:
+                                              # facing the side of the second flight it stood 13 s, not turning)
+                     landing_align=0.5,     # on the landing: face the next flight (at max_wz) before stepping on it
+                     stair_exit=0.4,        # off the last step straight, 0.4 m on, before the floor route turns it
+                     stair_straight=True,   # on the steps steer along the flight, not round the landing's corner
+                     stall_recover=1)       # stuck on the stairs: once StopMove + BalanceStand and try again, then fault
 
 
 # ============================================================================================ robot state
@@ -87,6 +100,13 @@ class RobotState:
     body_height: float | None = None   # rt/sportmodestate.body_height (standing ~0.32 m, lying ~0.07 m)
     battery: int | None = None     # % from rt/lf/lowstate, when fresh
     gyro: tuple | None = None      # IMU angular rate x, y, z (rad/s, body frame); None: the source has none
+    # what the Go2's own locomotion reports (rt/sportmodestate), to tell afterwards whether it was carrying out the
+    # commands (2026-12-02: on the stairs it stood still under Move commands and the log could not say why)
+    velocity: tuple | None = None  # body velocity estimate vx, vy, vz (m/s)
+    yaw_speed: float | None = None
+    gait_type: int | None = None
+    foot_force: tuple | None = None    # the four feet (raw units)
+    range_obstacle: tuple | None = None    # its own obstacle ranges (m), front / ... as the SDK gives them
 
 
 # The motion states the robot may be given velocity commands in. Measured on the Go2 (mcf motion service):
@@ -111,24 +131,30 @@ class SafetyGate:
     max_vx: float = 0.6
     max_wz: float = 0.8
     stale_s: float = 0.5                # robot state older than this: stop
-    max_tilt_flat: float = math.radians(20)
+    max_tilt_flat: float = math.radians(30)     # 20 until 2026-11-30: re-arming on the stairs after a stop (the gate
+                                                # then counts as "flat") tripped at 21 deg three times; at the
+                                                # operator's request
     max_tilt_stairs: float = math.radians(50)   # on stairs and ramps (a 30 degree ramp pitches the body 30 degrees)
     stairs_grace_s: float = 3.0         # the stairs limit still applies this long after the last stairs command:
                                         # the pose may say "off the stairs" while the last steps are under the robot
     walk_states: frozenset = WALK_STATES   # error_code values the robot may walk in (see WALK_STATES)
     min_body_height: float = 0.25       # standing: ~0.32 m; lying: ~0.07 m
+    min_body_height_stairs: float = 0.15  # climbing, the front legs a step higher: 0.21-0.23 m on the first steps
+                                          # (2026-11-30, pitch -19 deg, stopped at 0.25); lying is still far below
     min_battery_arm: int = 15           # % below which ARM is refused
     min_battery_walk: int = 8           # % below which a walking robot is stopped
     reason: str = ""
     last_stairs: float = -math.inf
     tripped: str = ""                   # latched until the operator arms again
 
-    def not_ready(self, state: RobotState | None, arming=False):
-        """"" when the robot is in a state to walk, else why not (not a fault: lying down, standing up, low battery)"""
+    def not_ready(self, state: RobotState | None, arming=False, stairs=False):
+        """"" when the robot is in a state to walk, else why not (not a fault: lying down, standing up, low battery).
+        stairs: on stairs, where the body sits lower over its feet"""
         if state is None:
             return "没有机器人状态"
         code, height = state.error_code, state.body_height
-        if (code is not None and code not in self.walk_states) or (height is not None and height < self.min_body_height):
+        low = self.min_body_height_stairs if stairs else self.min_body_height
+        if (code is not None and code not in self.walk_states) or (height is not None and height < low):
             what = [] if code is None else [f"error_code={code}" + (f" {MOTION_STATES[code]}" if code in MOTION_STATES
                                                                      else "（未知编号）")]
             what += [] if height is None else [f"机身高 {height:.2f} m"]
@@ -179,13 +205,13 @@ class SafetyGate:
             trip = command.message or "路线跟随故障"
         elif state is None or now - state.stamp > self.stale_s:
             trip = "机器人状态超时"
-        elif self.not_ready(state):
-            trip = self.not_ready(state)                # lying down, standing up, unknown state, battery empty
         else:
-            tilt = max(abs(state.rpy[0]), abs(state.rpy[1]))
             if command.gait == "stairs" or command.mode == "stairs":     # stairs, or any connector (a ramp too)
                 self.last_stairs = now
             on_stairs = now - self.last_stairs < self.stairs_grace_s
+            trip = self.not_ready(state, stairs=on_stairs)  # lying down, standing up, unknown state, battery empty
+        if not trip and not idle:
+            tilt = max(abs(state.rpy[0]), abs(state.rpy[1]))
             limit = self.max_tilt_stairs if on_stairs else self.max_tilt_flat
             if tilt > limit:
                 trip = f"机身倾斜 {math.degrees(tilt):.0f}° 超过 {math.degrees(limit):.0f}°"
@@ -256,6 +282,7 @@ class Navigator:
         self.gait = "walk"
         self.floor = start[0]
         self.moving = False
+        self.recovering = False         # the follower is in mode "recover" (Navigator._recover)
         self.clear_since = -math.inf
         self.log = []
         self.notes = []                     # messages for the operator, taken by take_notes()
@@ -266,6 +293,12 @@ class Navigator:
         # IMU angular rate limits (rad/s): no scan match / no camera picture while the body turns faster
         self.max_scan_rate, self.max_photo_rate = max_scan_rate, max_photo_rate
         self.turned_at = -math.inf          # last step the body turned faster than max_scan_rate
+        # After a lidar dropout its first clouds are not used for scan matching (nor the stairs' height check) for
+        # lidar_settle_s. 2026-12-02 (real Go2): going up, the steps knock the head's lidar, which stops for 4-10 s;
+        # the first matches after it came back fit 47 % of their points, moved the pose 0.6 m and measured the ground
+        # 0.35 m below the route three times running -- a protective stop
+        self.lidar_settle_s, self.lidar_dropout_s = 1.5, 1.0
+        self.lidar_out, self.lidar_back_at = False, -math.inf
         # the start search can take seconds (2D search over a floor): on its own thread, so that every control step
         # still reads the robot, holds it still and answers the gate / watchdog / page heartbeat (2026-11-27: office,
         # 1.5 m radius, ~3.6 s per search blocked the loop). The answer is applied with the odometry of its scan.
@@ -287,6 +320,20 @@ class Navigator:
         self.detour_after_s, self.detour_retry_s, self.sweep_mode = detour_after_s, detour_retry_s, sweep
         self.lidar_origin = lidar_origin
         self.views = []                     # this step's points for the local map (lidar, depth)
+        self.answers = []                   # this step's answer of each guard (lidar, depth), before `worse`
+        # on stairs the height follows the route (_stairs_height); what checks it is the 3D match: this many accepted
+        # matches in a row that put the ground further than stairs_z_tol from the route stop the robot (the wrong
+        # flight, or the pose a whole step or more off)
+        self.stairs_z_tol, self.stairs_z_after = 0.35, 3
+        self.stairs_z_bad, self.stairs_z_fault = 0, ""
+        # On stairs, `stairs_loc_after` consecutive 3D matches refused for the size of their correction (the matcher
+        # sees the robot elsewhere, the bounds say no): the pose is not to be trusted, so the robot stands still
+        # (no step, no turn) until a match is accepted; after stairs_loc_hold_s of that, a fault (disarm).
+        # 2026-12-01: 12 s on a pose ~1.1 m behind the robot, steering at the wrong centre line, then it rolled over.
+        self.stairs_loc_after, self.stairs_loc_hold_s = 3, 15.0
+        self.stairs_loc_bad, self.stairs_loc_since = 0, None
+        self.turn_away_min = 0.05           # an obstacle at least this far off the corridor's centre line may be
+                                            # turned away from on the spot (a door post); a centred one may not
         self.detour = None                  # the detour being followed (see _start_detour)
         self.blocked = ""                   # "路被堵：..." while no detour can be found
         self.blocked_since = None           # since when forward motion has been held by an obstacle
@@ -608,8 +655,21 @@ class Navigator:
             if getattr(st, "gyro", None) is not None:
                 out["gyro"] = [round(float(v), 4) for v in st.gyro]
             out["odom"] = [round(float(v), 4) for v in st.position]
+            # the Go2's motion state every step (2026-12-01: on the stairs it stood still for 33 s under Move commands,
+            # and the log could not tell which state it was in); None where the source has none
+            out["error_code"] = st.error_code
+            if getattr(st, "velocity", None) is not None:
+                out["go2"] = {"v": [round(float(v), 3) for v in st.velocity], "wz": round(float(st.yaw_speed or 0), 3),
+                              "gait": st.gait_type, "feet": list(st.foot_force or ()),
+                              "ranges": [round(float(v), 2) for v in st.range_obstacle or ()]}
+        failed = getattr(self.robot, "move_failed", None)
+        if failed:
+            out["move_failed"] = failed
+            out["move_last_failure"] = getattr(self.robot, "move_last_failure", "")
         if self.located and self.match_ok_at is not None:
             out["match_age_s"] = round(self.clock() - self.match_ok_at, 2)
+        if callable(getattr(self.robot, "lidar_arrivals", None)):
+            out["lidar_in"] = self.robot.lidar_arrivals()
         return out
 
     def _step(self):
@@ -625,6 +685,16 @@ class Navigator:
         match = self._relocalize(state, now)
         if match is not None and match.ok:
             pose = self.localizer.update(state.position, state.rpy[2])
+        ground = self._stairs_height(pose.x, pose.y)
+        if ground is not None:                  # on stairs: the route's height, not the odometry's
+            self.localizer.follow_height(ground)
+            pose = self.localizer.update(state.position, state.rpy[2])
+        else:
+            self.stairs_z_bad = self.stairs_loc_bad = 0
+        if self.stairs_z_fault and self.gate.armed:
+            self.gate.disarm(self.stairs_z_fault)
+            self.notes.append("保护停机：" + self.stairs_z_fault)
+        self.stairs_z_fault = ""
         self.pose = pose
         if self._lost(match, now):
             return self._localize_start(state, now)
@@ -632,6 +702,7 @@ class Navigator:
         if self.follower is None or self.paused:
             return self._with_vision(self._hold(state, now, pose, match))
         command = self.follower.update(pose, now)
+        self._recover(command)
         drift = None
         if command.floor and command.floor != self.floor:           # reached a new floor: its elevation is known
             drift = self.localizer.reached_floor(command.floor)
@@ -644,6 +715,7 @@ class Navigator:
         reason = self.gate.reason
         detour_here = self._local_update(state, now, pose, command, obstacle)
         held = False                        # forward motion wanted and held back by the guards
+        turning_away = False                # a turn on the spot away from what stopped the robot: swept first
         if obstacle is not None:
             # hold still until the way has been clear for resume_s; never latches (a person walking past)
             if obstacle.state in ("stop", "blind"):
@@ -652,30 +724,52 @@ class Navigator:
                 self.clear_since = now
             waiting = self.clear_since is None or now - self.clear_since < self.resume_s
             guard = self.guard or self.depth_guard
-            held = command.vx > 0 and obstacle.state != "blind" and \
-                (0.0 if waiting else guard.speed(obstacle, command.vx)) <= 0.0
-            vx = 0.0 if waiting and command.vx > 0 else guard.speed(obstacle, sent[0])
-            if sent[0] > 0 and vx < sent[0]:
+            sign = -1.0 if command.vx < 0 else 1.0      # backing: the guards looked behind; speeds by magnitude
+            held = sign * command.vx > 0 and obstacle.state != "blind" and \
+                (0.0 if waiting else guard.speed(obstacle, sign * command.vx)) <= 0.0
+            vx = 0.0 if waiting and sign * command.vx > 0 else sign * guard.speed(obstacle, sign * sent[0])
+            if sign * sent[0] > 0 and sign * vx < sign * sent[0]:
                 reason = obstacle.message or "前方障碍，等待"
                 # in front of an edge the robot may still turn on the spot (the route may turn away from it);
-                # in front of an obstacle (a person) it stands still, unless it is turning onto a detour (the
-                # swept area is checked below)
-                turn = sent[2] if obstacle.kind in ("drop", "hole") or self.detour is not None else 0.0
-                sent = (vx, sent[1], sent[2]) if vx > 0 else (0.0, 0.0, turn)
+                # in front of an obstacle (a person) it stands still, unless it is turning onto a detour or
+                # turning away from it: a door post that a corner-cutting approach points the robot at
+                # (2026-11-30, F1 door at (-5.75, 15.4): stuck 20 s facing the post while the route turned away)
+                # (the swept area is checked below)
+                turning_away = obstacle.kind == "obstacle" and self.detour is None and sign > 0 \
+                    and self._turns_away(sent[2])
+                turn = sent[2] if obstacle.kind in ("drop", "hole") or self.detour is not None or turning_away \
+                    else 0.0
+                sent = (vx, sent[1], sent[2]) if sign * vx > 0 else (0.0, 0.0, turn)
             if obstacle.state == "blind" and any(sent):
                 # the guards cannot see: nothing at all, not even a turn on the spot (or a step sideways / back)
                 sent = (0.0, 0.0, 0.0)
                 reason = obstacle.message or "看不见前方，停止"
+        if self.stairs_loc_bad >= self.stairs_loc_after and any(sent):
+            sent = (0.0, 0.0, 0.0)
+            if self.stairs_loc_since is None:
+                self.stairs_loc_since = now
+                self.notes.append("楼梯上定位不可信（激光连续要求大幅修正）：原地等待")
+            reason = "楼梯上定位不可信，等待激光匹配"
+            if now - self.stairs_loc_since > self.stairs_loc_hold_s and self.gate.armed:
+                why = f"楼梯上定位 {self.stairs_loc_hold_s:.0f} 秒未恢复"
+                self.gate.disarm(why)
+                self.notes.append("保护停机：" + why)
+        elif self.stairs_loc_bad < self.stairs_loc_after:
+            self.stairs_loc_since = None
         swept = ""
         # in front of an obstacle or an edge a turn on the spot is always checked against the swept body
         stopped = obstacle is not None and obstacle.state == "stop"
-        if (self._sweep_on() or stopped) and (sent[1] or sent[2]) and sent[0] < 0.1:
-            swept = sweep_hazard(self.views, self.local, (pose.x, pose.y, pose.yaw), sent[1], sent[2], now)
+        if (self._sweep_on() or stopped or turning_away) and (sent[1] or sent[2]) and abs(sent[0]) < 0.1:
+            riser = self._stairs_zone()
+            swept = sweep_hazard(self.views, None if riser else self.local, (pose.x, pose.y, pose.yaw), sent[1],
+                                 sent[2], now, min_height=None if riser is None else 0.10 + 2 * riser)
             if swept:
                 sent = (sent[0], 0.0, 0.0)
                 reason = swept
         if detour_here:
             self._detour_step(now, pose, held or bool(swept))
+        if command.vx * sent[0] <= 0 and command.vx != 0 and self.follower is not None:
+            self.follower.hold()             # held back, not stalled: no stall fault for this
         self._send(*sent)
         out = {"t": now, "mode": command.mode, "floor": command.floor, "segment": command.segment,
                "progress": command.progress, "pose": [pose.x, pose.y, pose.z, pose.yaw], "z_error": command.z_error,
@@ -684,6 +778,8 @@ class Navigator:
         if obstacle is not None and obstacle.state != "clear":
             out["obstacle"] = {"state": obstacle.state, "kind": obstacle.kind, "distance": obstacle.distance,
                                "points": obstacle.points, "source": obstacle.source}
+        if held or (obstacle is not None and obstacle.state == "blind" and command.vx != 0):
+            out["held"] = True              # forward motion wanted, held back by an obstacle (spoken: go2_voice)
         if swept:
             out["sweep"] = swept
         self._detour_out(out, now)
@@ -714,34 +810,72 @@ class Navigator:
         return out
 
     def _obstacle(self, state, now, command):
-        """what the guards see ahead on the current segment (the worse of lidar and depth camera); None without one"""
+        """what the guards see ahead on the current segment (the worse of lidar and depth camera); None without one.
+        Backing (vx < 0: down the stairs facing up them): the lidar guard looks behind, on the cloud turned half
+        round; the depth camera looks the other way and is left out (not "blind": it cannot see where the robot goes)."""
         if (self.guard is None and self.depth_guard is None) or self.follower is None \
                 or command.mode in ("done", "fault"):
             return None
         grade, riser, curvature = self._ahead(command)
         arc = self.detour is not None                   # on a detour: look along the turn as well
         found = None
-        self.views = []
+        self.views, self.answers = [], []
         if self.guard is not None:
             scan = self._scan(state, now, max_age=math.inf, window=0.5)
             pts = None if scan is None else level(scan[0], state.rpy[0], state.rpy[1])
+            backing = command.vx < 0
+            seen_pts = pts if pts is None or not backing else pts * np.array([-1.0, -1.0, 1.0])
             found = tagged(self.guard.check(None) if scan is None else self.guard.check(
-                pts, now - scan[1], grade, riser, curvature, arc=arc), "lidar")
+                seen_pts, now - scan[1], grade, riser, curvature, arc=arc), "lidar")
+            self.answers.append(found)
             if scan is not None and now - scan[1] <= self.guard.stale_s:
                 self.views.append(View(pts, self.guard, self.lidar_origin, self.guard.drop_check))
-        if self.depth_guard is not None:
-            depth = self.robot.depth_scan(state)
+        if self.depth_guard is not None and command.vx >= 0:
+            # on and next to stairs the newest frame only: remembered step faces end up in front of the climber
+            depth = self.robot.depth_scan(state) if grade == 0.0 else self.robot.depth_scan(state, memory=False)
             pts = None if depth is None else level(depth[0], state.rpy[0], state.rpy[1])
             seen = self.depth_guard.check(None) if depth is None else self.depth_guard.check(
                 pts, now - depth[1], grade, riser, curvature, arc=arc)
-            found = worse(found, tagged(seen, "depth"))
+            self.answers.append(tagged(seen, "depth"))
+            found = worse(found, self.answers[-1])
             if depth is not None and now - depth[1] <= self.depth_guard.stale_s:
                 # marks only (its rays are not cast: the camera's pose is not known here); its drops only if its
                 # guard reports drops (off by default: floor reflections)
                 self.views.append(View(pts, self.depth_guard, None, self.depth_guard.drop_check))
         return found
 
+    def _turns_away(self, wz):
+        """True when a turn at wz moves the corridor off everything the guards see in it: every obstacle is clearly
+        on the side the robot turns away from (a centred one, e.g. a person in front, is not: stand still)"""
+        if abs(wz) < 1e-3 or not self.answers:
+            return False
+        for o in self.answers:
+            if o is None or o.state == "clear" or o.kind in ("drop", "hole"):
+                continue
+            if o.kind != "obstacle" or o.lateral * wz >= 0 or abs(o.lateral) < self.turn_away_min:
+                return False
+        return True
+
     # ------------------------------------------------------------------------------------- local map and detours
+    def _stairs_zone(self, near=1.0):
+        """the riser height (m) of the stairs the robot is on, or within `near` m of along the route (before or
+        after them); None elsewhere (a ramp: its riser, 0)"""
+        f = self.follower
+        if f is None or f.finished or f.fault or self.building is None:
+            return None
+        seg = f.segments[f.seg]
+        if seg["type"] != "connector":
+            path = f.paths[f.seg]
+            steps = np.linalg.norm(np.diff(path[:, :2], axis=0), axis=1)
+            done, left = float(steps[: f.idx].sum()), float(steps[f.idx:].sum())
+            if f.seg > 0 and f.segments[f.seg - 1]["type"] == "connector" and done < near:
+                seg = f.segments[f.seg - 1]
+            elif f.seg + 1 < len(f.segments) and f.segments[f.seg + 1]["type"] == "connector" and left < near:
+                seg = f.segments[f.seg + 1]
+            else:
+                return None
+        return float(self.building.connectors[seg["connector"]].riser or 0.0)
+
     def _sweep_on(self):
         return self.sweep_mode == "always" or (self.sweep_mode == "detour" and self.detour is not None)
 
@@ -882,15 +1016,33 @@ class Navigator:
             c = self.building.connectors[seg["connector"]]
             grade = math.tan(math.radians(c.max_slope_deg)) * (1 if seg["direction"] == "up" else -1)
             riser = c.riser
-        curvature = command.wz / command.vx if command.vx > 0.05 else 0.0
+        # (backing: in the cloud turned half round, which the guard then looks at, the robot goes forward at -vx)
+        curvature = command.wz / abs(command.vx) if abs(command.vx) > 0.05 else 0.0
         return grade, riser, curvature
+
+    def _watch_lidar(self, now):
+        """note when the lidar comes back from a dropout (no cloud for lidar_dropout_s)"""
+        if not callable(getattr(self.robot, "lidar_arrivals", None)):
+            return
+        age = self.robot.lidar_arrivals().get("age_s")
+        if age is None:
+            return
+        if age > self.lidar_dropout_s:
+            self.lidar_out = max(self.lidar_out or 0.0, float(age))
+        elif self.lidar_out:
+            self.notes.append(f"雷达中断 {self.lidar_out:.0f} 秒后恢复：{self.lidar_settle_s:.1f} 秒内的点云不用于定位")
+            self.lidar_out, self.lidar_back_at = False, now
+            self.stairs_z_bad = 0           # a run of wrong heights does not go on across a dropout
 
     def _relocalize(self, state, now):
         """a scan match; None if not attempted. Standing level on a floor that has a wall grid: the 2D match of a
         horizontal slice. Elsewhere (stairs, landings, a floor without walls), when the building has a 3D point
         map: the whole levelled cloud against it."""
+        self._watch_lidar(now)
         if not self.relocalize or now - self.last_scan < self.scan_period:
             return None
+        if now - self.lidar_back_at < self.lidar_settle_s:
+            return None                     # the lidar has just come back: its first clouds are not to be trusted
         if self.turning(state, self.max_scan_rate):
             self.turned_at = now
             return None                     # the clouds of the last second smear while the body spins
@@ -912,10 +1064,48 @@ class Navigator:
         if flat and self.floor_matcher != "3d":
             m = self.localizer.scan(horizontal_slice(scan[0], state.rpy[0], state.rpy[1], self.body_height), floor)
         else:
-            m = self.localizer.scan3d(level(scan[0], state.rpy[0], state.rpy[1]), self.body_height)
+            on_stairs = f is not None and not f.finished and f.segments[f.seg]["type"] == "connector"
+            m = self.localizer.scan3d(level(scan[0], state.rpy[0], state.rpy[1]), self.body_height, free_z=on_stairs)
+            if on_stairs and m.ok:
+                self._check_stairs_height(m)
+            if on_stairs:
+                self.stairs_loc_bad = 0 if m.ok else self.stairs_loc_bad + ("修正量" in (m.why or ""))
         if getattr(m, "recovered", False):
             self.notes.append(f"激光连续多次一致，重新对准：修正 {m.shift:.2f} m、{math.degrees(m.turn):.0f}°")
         return m
+
+    def _stairs_height(self, x, y):
+        """the route's ground height at (x, y) while the follower is on a connector (stairs, ramp), else None: the
+        nearest point of the segment ahead of the follower's progress (as the follower itself looks for it)"""
+        f = self.follower
+        if f is None or f.finished or f.fault or f.segments[f.seg]["type"] != "connector":
+            return None
+        window = f.paths[f.seg][f.idx: f.idx + 30]
+        i = int(np.linalg.norm(window[:, :2] - np.array([x, y]), axis=1).argmin())
+        return float(window[i, 2])
+
+    def _check_stairs_height(self, m):
+        """an accepted 3D match on the stairs: does the ground it measures agree with the route there?"""
+        route = self._stairs_height(m.x, m.y)
+        if route is None:
+            return
+        diff = (m.z - self.body_height) - route
+        self.stairs_z_bad = self.stairs_z_bad + 1 if abs(diff) > self.stairs_z_tol else 0
+        if self.stairs_z_bad >= self.stairs_z_after:
+            self.stairs_z_fault = (f"楼梯上激光测得的高度与路线不符（连续 {self.stairs_z_bad} 次，差 {diff:+.2f} m）")
+            self.stairs_z_bad = 0
+
+    def _recover(self, command):
+        """the follower stalled and asks for a re-stand (mode "recover"): once on entering it, when armed, StopMove +
+        BalanceStand on the robot (Go2Robot.recover); the gate then sends nothing until the follower goes on"""
+        entering = command.mode == "recover" and not self.recovering
+        self.recovering = command.mode == "recover"
+        if not entering or not self.gate.armed or not callable(getattr(self.robot, "recover", None)):
+            return
+        why = self.robot.recover()
+        self.moving = False                                    # it was just stopped
+        self.notes.append("楼梯上卡住：已重新站稳（StopMove + BalanceStand），再试一次" if not why
+                          else f"楼梯上卡住：重新站稳失败（{why}），再试一次")
 
     def _send(self, vx, vy, wz):
         if vx or vy or wz:
@@ -949,8 +1139,11 @@ class Go2Robot:
 
     def __init__(self, iface, state_topic="rt/sportmodestate", stairs_gait="default",
                  cloud_topic="rt/utlidar/cloud_base", cloud_frame="body", recorder=None, buffer: CloudBuffer | None = None, battery_topic="rt/lf/lowstate",
-                 depth=None):
-        """depth: a go2_depth.DepthObstacles (fed by a DepthFeed) or None; it gets the odometry from here"""
+                 depth=None, builtin_avoid="stairs"):
+        """depth: a go2_depth.DepthObstacles (fed by a DepthFeed) or None; it gets the odometry from here.
+        builtin_avoid: Unitree's own obstacle avoidance. "stairs": off on the stairs only, back as it was after them;
+        "off": off for good (builtin_avoid_off() at start, never switched on again: our lidar and depth guards stop
+        the robot instead). Nothing is changed here: a dry run must not touch the robot's settings."""
         sdk = ROOT / "third_party/unitree_sdk2_python"
         if sdk.is_dir():
             sys.path.insert(0, str(sdk))
@@ -981,11 +1174,13 @@ class Go2Robot:
         self.avoid.SetTimeout(3.0)
         self.avoid.Init()
         self.stairs_gait = stairs_gait
+        self.builtin_avoid = builtin_avoid
         self.avoid_was_on = None
         self.stairs_engaged = False                     # set_gait("stairs") touched the robot's settings
         self.stop_failure = self.gait_failure = ""      # the last failed stop() / gait change, for the page
         self.cloud_frame = cloud_frame
         self.cloud_times = deque(maxlen=200)            # arrival times of the last clouds (frame rate)
+        self.cloud_last = None                          # (arrival, points in it) of the newest cloud
         if cloud_topic:
             from unitree_sdk2py.idl.sensor_msgs.msg.dds_ import PointCloud2_
 
@@ -1006,6 +1201,18 @@ class Go2Robot:
         """{'stamp', 'soc' (%), 'voltage', 'current_ma'} or None"""
         return self.battery
 
+    def lidar_arrivals(self):
+        """what reaches us from the lidar, before any use: {"age_s" of the newest cloud, its "points", clouds
+        "placed" / "dropped" (no odometry at its time) so far}. For the log: when the guard says "雷达数据中断" this
+        tells whether nothing came (2026-11-30: 8.5 s on the first steps, pitched -27 deg), clouds came empty, or
+        they came and could not be placed."""
+        with self.lock:
+            last = self.cloud_last
+            stats = self.buffer.stats
+            return {"age_s": None if last is None else round(time.monotonic() - last[0], 2),
+                    "points": None if last is None else last[1],
+                    "placed": int(stats.get("clouds", 0)), "dropped": int(stats.get("dropped", 0))}
+
     def lidar_rate(self, window=2.0):
         """lidar clouds per second over the last `window` seconds (0.0 when none arrive)"""
         now = time.monotonic()
@@ -1020,7 +1227,10 @@ class Go2Robot:
     def _on_state(self, msg):
         now = time.monotonic()
         s = RobotState(now, tuple(msg.position), tuple(msg.imu_state.rpy), int(msg.error_code), int(msg.mode),
-                       float(msg.body_height), gyro=tuple(float(v) for v in msg.imu_state.gyroscope))
+                       float(msg.body_height), gyro=tuple(float(v) for v in msg.imu_state.gyroscope),
+                       velocity=tuple(float(v) for v in msg.velocity), yaw_speed=float(msg.yaw_speed),
+                       gait_type=int(msg.gait_type), foot_force=tuple(int(v) for v in msg.foot_force),
+                       range_obstacle=tuple(float(v) for v in msg.range_obstacle))
         robot_t = self._seconds(msg.stamp)
         # the state arrives at ~350 Hz; the cloud buffers interpolate between odometry samples, 100 Hz is plenty
         # (each sample costs every later lookup a list of the buffer's times: CPU, measured 2026-11-27)
@@ -1056,6 +1266,7 @@ class Go2Robot:
         with self.lock:
             self.buffer.add_cloud(robot_t, now, pts, frame=frame)
             self.cloud_times.append(now)
+            self.cloud_last = (now, len(pts))
         if self.recorder:
             self.recorder.cloud(robot_t, now, pts, frame)
 
@@ -1065,12 +1276,13 @@ class Go2Robot:
             state = state or self.state
             return None if state is None else self.buffer.points(state.position, state.rpy, window)
 
-    def depth_scan(self, state=None, window=None):
-        """the depth camera's recent points in the body frame of `state`, or None (no camera configured / no frame)"""
+    def depth_scan(self, state=None, window=None, memory=True):
+        """the depth camera's recent points in the body frame of `state`, or None (no camera configured / no frame).
+        memory=False: the newest frame only (on stairs)"""
         if self.depth is None:
             return None
         state = state or self.state
-        return None if state is None else self.depth.points(state.position, state.rpy, window)
+        return None if state is None else self.depth.points(state.position, state.rpy, window, memory=memory)
 
     def read(self):
         """the newest state, with the battery if a fresh one (< 2 s) arrived"""
@@ -1081,7 +1293,26 @@ class Go2Robot:
         return s
 
     def move(self, vx, vy, wz):
-        self.sport.Move(vx, vy, wz)                    # no-reply call: valid only while it keeps being sent
+        """no-reply call: valid only while it keeps being sent. Its code only says whether the request went out on
+        DDS (0) or not; it is counted (move_sent / move_failed / move_last_failure), the robot's own reply to it is
+        what rt/sportmodestate reports (RobotState.velocity, gait_type)"""
+        try:
+            code = self.sport.Move(vx, vy, wz)
+        except Exception as exc:
+            code = repr(exc)
+        self.move_sent = getattr(self, "move_sent", 0) + 1
+        if code not in (0, None):
+            self.move_failed = getattr(self, "move_failed", 0) + 1
+            self.move_last_failure = f"{time.strftime('%H:%M:%S')} Move 返回 {code}"
+        return code
+
+    def recover(self):
+        """stuck on the stairs under Move commands (2026-12-02): StopMove, then BalanceStand, both with a reply, so the
+        locomotion starts its gait afresh; the robot stays standing (no StandDown / Damp / RecoveryStand).
+        -> "" or what failed"""
+        client = getattr(self, "stopper", None) or self.sport          # the short-timeout client: never blocks long
+        failed = [self._rpc("StopMove", client.StopMove), self._rpc("BalanceStand", client.BalanceStand)]
+        return "；".join(f for f in failed if f)
 
     def stop(self):
         """Move(0, 0, 0) at once (no reply, cannot block), then StopMove on the short-timeout client until the robot
@@ -1132,7 +1363,7 @@ class Go2Robot:
         first = not self.stairs_engaged
         self.stairs_engaged = True                      # before any call: an interrupted switch is still undone
         failed = []
-        if first:                                       # what was there before the first flight of stairs
+        if first and self.builtin_avoid != "off":       # what was there before the first flight of stairs
             try:
                 code, on = self.avoid.SwitchGet()
             except Exception as exc:
@@ -1152,6 +1383,21 @@ class Go2Robot:
             print("注意：", self.gait_failure, flush=True)
         return why
 
+    def builtin_avoid_off(self):
+        """builtin_avoid "off": switch Unitree's obstacle avoidance off now (the service with --allow-walk, at start)
+        and read it back. -> "" or what failed (kept in gait_failure for the page)"""
+        why = self._rpc("SwitchSet(False)", self.avoid.SwitchSet, False)
+        if not why:
+            try:
+                code, on = self.avoid.SwitchGet()
+            except Exception as exc:
+                code, on = repr(exc), None
+            why = "" if code == 0 and on is False else f"SwitchGet 返回 {code}，避障 {on}"
+        if why:
+            self.gait_failure = f"{time.strftime('%H:%M:%S')} 关闭自带避障：{why}"
+            print("注意：", self.gait_failure, flush=True)
+        return why
+
     def restore_gait(self):
         """undo set_gait("stairs") after the stairs and on every way out (exit, disarm, new start, cleared goal):
         ClassicWalk off (stairs_gait classic) and Unitree's obstacle avoidance back to what it was before the
@@ -1162,7 +1408,7 @@ class Go2Robot:
         failed = []
         if self.stairs_gait == "classic":
             failed.append(self._rpc("ClassicWalk(False)", self.sport.ClassicWalk, False))
-        if self.avoid_was_on is not False:
+        if self.avoid_was_on is not False and self.builtin_avoid != "off":
             failed.append(self._rpc("SwitchSet(True)", self.avoid.SwitchSet, True))
         why = "；".join(f for f in failed if f)
         if why:
@@ -1214,13 +1460,38 @@ def add_detour_args(p):
                    help="seconds held by an obstacle on a level floor before a local detour is planned")
     p.add_argument("--detour-inflate", type=float, default=0.35,
                    help="local map: keep the robot centre this far from what it saw (m; Go2 half width 0.155 + margin)")
+    p.add_argument("--stairs-down", choices=("forward", "backward"), default="forward",
+                   help="going down stairs: facing down them (default), or facing up them and walking backwards at "
+                        "0.15 m/s like Unitree's stair mode 1 (the lidar guard then looks behind; the depth camera "
+                        "cannot, and the lidar sees little right behind the body: supervise)")
+    p.add_argument("--walk-speed", type=float, default=None,
+                   help="walking on floors this fast (m/s; default 0.6, at most the safety gate's 0.6)")
+    p.add_argument("--stairs-speed", type=float, default=None,
+                   help="climbing stairs this fast (m/s; default 0.45). 2026-12-02: at 0.3 the Go2 slowed to a halt on "
+                        "the steps; by remote at 0.42 it climbed fine")
+    p.add_argument("--stairs-creep", type=float, default=None,
+                   help="on the steps, turning with a large heading error: walk on this fast meanwhile (m/s; default 0.3)")
+    p.add_argument("--stairs-back-speed", type=float, default=0.15,
+                   help="with --stairs-down backward: backing down the stairs this fast (m/s). 2026-12-02: at 0.15 the "
+                        "real Go2 moved 4 cm at the top step and then stood still")
+    p.add_argument("--stairs-off-path", type=float, default=1.2,
+                   help="on stairs / connectors: further than this (m) from the route is a fault (on floors 0.8 m). "
+                        "2026-12-02: turning on the landing between two flights the robot was 0.81 m off")
 
 
 def detour_options(a):
     """Navigator keyword arguments for the detour flags"""
+    stairs = {"stair_down_facing": getattr(a, "stairs_down", "forward")}
+    for flag, key in (("walk_speed", "walk_speed"), ("stairs_speed", "stair_speed"), ("stairs_creep", "stair_creep")):
+        if getattr(a, flag, None) is not None:
+            stairs[key] = getattr(a, flag)
+    if getattr(a, "stairs_back_speed", None) is not None:
+        stairs["stair_back_speed"] = a.stairs_back_speed
+    if getattr(a, "stairs_off_path", None) is not None:
+        stairs["stair_off_path"] = a.stairs_off_path
     if getattr(a, "no_detour", False):
-        return {"detour": False}
-    return {"detour": True, "detour_after_s": a.detour_after, "local_map": {"inflate": a.detour_inflate}}
+        return {"detour": False, **stairs}
+    return {"detour": True, "detour_after_s": a.detour_after, "local_map": {"inflate": a.detour_inflate}, **stairs}
 
 
 def make_depth(a, stop=None):
@@ -1259,6 +1530,8 @@ def main():
     p.add_argument("--allow-stairs", action="store_true", help="may take stairs upwards")
     p.add_argument("--allow-down", action="store_true", help="may also take stairs downwards")
     p.add_argument("--stairs-gait", choices=["default", "classic", "free"], default="default")
+    p.add_argument("--builtin-avoid", choices=["off", "stairs"], default="off",
+                   help="Unitree's own obstacle avoidance: off for good (default since 2026-11-30, at the operator's request: it halts in front of steps and door posts; our lidar and depth guards stop the robot) or off on the stairs only and restored after them")
     p.add_argument("--state-topic", default="rt/sportmodestate")
     p.add_argument("--no-z-check", action="store_true", help="do not fault when odometry height disagrees with the route")
     p.add_argument("--cloud-topic", default="rt/utlidar/cloud_base",
@@ -1312,7 +1585,11 @@ def main():
                             building=str(a.building),
                             body_height=a.lidar_height)
     depth, depth_guard = make_depth(a)
-    robot = Go2Robot(a.iface, a.state_topic, a.stairs_gait, a.cloud_topic, a.cloud_frame, recorder, depth=depth)
+    robot = Go2Robot(a.iface, a.state_topic, a.stairs_gait, a.cloud_topic, a.cloud_frame, recorder, depth=depth,
+                     builtin_avoid=a.builtin_avoid)
+    if a.allow_walk and a.builtin_avoid == "off":          # a dry run never changes the robot's settings
+        why = robot.builtin_avoid_off()
+        print("自带避障：" + (f"关闭失败（{why}）" if why else "已关闭（一直关闭，由激光和深度相机避障）"))
     start = (a.start[0], None, None) if len(a.start) == 1 else \
         (a.start[0], [float(a.start[1]), float(a.start[2])], math.radians(float(a.start[3])))
     guard = False if a.no_guard else ObstacleGuard(body_height=a.lidar_height, drop_check=not a.no_drop_check)

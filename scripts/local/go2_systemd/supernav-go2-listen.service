@@ -1,0 +1,20 @@
+# Spoken commands through the Go2's head microphone (scripts/local/go2_listen.py), started at boot, with --act: what it
+# hears goes to the navigation service on port 8792 through the same HTTP calls as the web page. It cannot make the
+# robot walk by itself: the service refuses unless it runs with --allow-walk and the operator has ARMed it on the page
+# ("停下" always stops). Places for "小狗，去<地点>": ~/supernav-go2/voice_places.json (go2_listen.py --mark NAME).
+# Off: systemctl --user disable --now supernav-go2-listen
+[Unit]
+Description=SuperNav Go2 voice commands (head microphone, offline ASR)
+
+[Service]
+Type=simple
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/bin/bash -c 'source %h/supernav-go2/env.sh && exec python scripts/local/go2_listen.py --act'
+StandardOutput=append:%h/supernav-go2/listen.log
+StandardError=inherit
+TimeoutStopSec=10
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

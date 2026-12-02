@@ -365,3 +365,133 @@ def test_dry_run_reports_the_obstacle_but_sends_nothing(demo):
                     clock=lambda: robot.t, relocalize=False, guard=ObstacleGuard(body_height=0.30))
     out = nav.step()
     assert out["obstacle"]["state"] == "stop" and out["sent"] == [0.0, 0.0, 0.0] and robot.commands_sent == 0
+
+
+def test_two_answers_are_compared_where_the_robot_is_not_at_the_odometry_origin():
+    """2026-11-30: after a long walk the odometry read x = 110 m. Two start answers 0.1 m and 2.6 degrees apart at the
+    robot have translations (taken at the odometry origin) 5 m apart: compared that way they never agreed."""
+    from multifloor_localize import OdomAligner
+
+    odom, yaw = (110.0, -2.6, 0.3), -0.4
+    a = OdomAligner(odom, yaw, (-1.97, -5.55), math.radians(-96.8), 0.0)
+    b = OdomAligner(odom, yaw, (-1.87, -5.61), math.radians(-99.4), 0.0)
+    assert math.hypot(a.tx - b.tx, a.ty - b.ty) > 4.0                 # what the old check compared
+    d, t = a.apart(b, odom, yaw)
+    assert d == pytest.approx(math.hypot(0.10, 0.06), abs=1e-6) and math.degrees(t) == pytest.approx(2.6, abs=1e-6)
+
+
+def test_the_start_is_confirmed_far_from_the_odometry_origin(demo):
+    """the start search's answers jitter by a few centimetres and degrees; three in a row that agree at the robot
+    confirm it, however far the odometry has run"""
+    from multifloor_localize import Match
+
+    for odom in ((0.0, 0.0, 0.3), (110.0, -2.6, 0.3)):
+        loc = Localizer(demo, "F1")
+        loc.update(odom, -0.4)                                  # the navigator does this every step
+        whys = []
+        for k, (x, y, yaw) in enumerate([(3.00, 6.00, 0.40), (3.08, 5.95, 0.40 + math.radians(2.6)),
+                                         (3.02, 6.03, 0.40 - math.radians(1.5))]):
+            m = loc.apply_start((Match(True, x, y, yaw, rms=0.05, inliers=0.85, points=5000), []), (odom, -0.4))
+            whys.append(m.why)
+        assert m.ok, (odom, whys)
+        assert whys[:2] == ["确认中（1/3）", "确认中（2/3）"]
+
+
+def test_on_stairs_the_3d_residual_limit_is_looser_and_only_for_that_match(demo):
+    """2026-11-30: on the stairs half the right 3D matches came with rms 0.061-0.065 m and were refused by the
+    matcher's 0.06 m limit. With free_z the limit is stairs_max_rms (0.07 m) for that match; on the floor it stays."""
+    from types import SimpleNamespace
+
+    from multifloor_localize import Match
+
+    class Rms:                                              # a matcher with a residual limit, like GicpMatcher
+        max_rms = 0.06
+
+        def __init__(self, rms):
+            self.rms, self.limits = rms, []
+
+        def match(self, points, guess):
+            self.limits.append(self.max_rms)
+            ok = self.rms <= self.max_rms
+            return Match(ok, guess.x, guess.y, guess.yaw, shift=0.0, turn=0.0, rms=self.rms, inliers=0.85,
+                         points=len(points), z=guess.z, why="" if ok else f"残差 {self.rms:.2f} m 过大")
+
+    pts = np.zeros((500, 3))
+    for free_z, rms, accepted in ((False, 0.065, False), (True, 0.065, True), (True, 0.075, False), (False, 0.05, True)):
+        loc = Localizer(SimpleNamespace(floors=demo.floors, cloud=np.zeros((10, 3))), "F1", [1.0, 0.0], 0.0, recover=None)
+        loc.cloud_matcher = matcher = Rms(rms)
+        loc.update((0.0, 0.0, 0.3), 0.0)
+        m = loc.scan3d(pts, body_height=0.3, free_z=free_z)
+        assert m.ok is accepted, (free_z, rms, m.why)
+        assert matcher.limits == [0.07 if free_z else 0.06]
+        assert matcher.max_rms == 0.06                     # put back after the match
+
+
+def test_on_stairs_the_horizontal_bound_and_the_matcher_shift_limit_are_looser(demo):
+    """2026-12-01, going down: the legs slipped and the odometry under-counted ~1.1 m in 6 s; corrections of 0.25 ->
+    1.2 m were refused by the drift bound (0.2 + 0.15/m) and the matcher's 1.0 m, and the robot rolled over on the
+    stale pose. On stairs: stairs_drift (0.35 + 0.6/m) and the matcher may move the pose up to 1.6 m (put back after)."""
+    from types import SimpleNamespace
+
+    from multifloor_localize import Match
+
+    class Ahead:                                            # finds the robot `dx` further along; a 1.0 m limit
+        max_shift, max_rms = 1.0, 0.06
+
+        def __init__(self, dx):
+            self.dx, self.limits = dx, []
+
+        def match(self, points, guess):
+            self.limits.append(self.max_shift)
+            ok = self.dx <= self.max_shift
+            return Match(ok, guess.x + self.dx, guess.y, guess.yaw, shift=self.dx, turn=0.0, rms=0.04, inliers=0.85,
+                         points=len(points), z=guess.z, why="" if ok else f"修正量过大（{self.dx:.2f} m，0°）")
+
+    pts = np.zeros((500, 3))
+    for free_z, dx, accepted in ((False, 0.4, False), (True, 0.4, True), (True, 1.2, False), (True, 1.7, False)):
+        loc = Localizer(SimpleNamespace(floors=demo.floors, cloud=np.zeros((10, 3))), "F1", [1.0, 0.0], 0.0, recover=None)
+        loc.cloud_matcher = matcher = Ahead(dx)
+        loc.update((0.0, 0.0, 0.3), 0.0)
+        loc.update((0.3, 0.0, 0.3), 0.0)                    # 0.3 m by odometry
+        m = loc.scan3d(pts, body_height=0.3, free_z=free_z)
+        assert m.ok is accepted, (free_z, dx, m.why)
+        assert matcher.limits == [1.6 if free_z else 1.0] and matcher.max_shift == 1.0
+    # 1.2 m passes the matcher on stairs, then the bound (0.35 + 0.6 * moved) once the odometry has moved 1.5 m
+    loc = Localizer(SimpleNamespace(floors=demo.floors, cloud=np.zeros((10, 3))), "F1", [1.0, 0.0], 0.0, recover=None)
+    loc.cloud_matcher = Ahead(1.2)
+    loc.update((0.0, 0.0, 0.3), 0.0)
+    loc.update((1.5, 0.0, 0.3), 0.0)
+    assert loc.scan3d(pts, body_height=0.3, free_z=True).ok
+
+
+def test_on_stairs_the_drift_bound_leaves_the_height_to_the_3d_match(demo):
+    """2026-11-30: climbing, the Go2's odometry height stayed within 0.2-0.27 m while the robot rose 0.9 m. Each 3D
+    match had to lift the pose more, the bound on the 3D shift refused it ("修正量 0.63 m 超过里程计可能的漂移"), and
+    the height error grew towards the follower's 0.8 m fault. With free_z (on stairs) only the horizontal part is
+    bounded; a horizontal jump is still refused."""
+    from types import SimpleNamespace
+
+    from multifloor_localize import Match
+
+    class Lift:                                             # the 3D matcher: the base is `dz` higher, `dx` ahead
+        def __init__(self, dz, dx=0.0):
+            self.dz, self.dx = dz, dx
+
+        def match(self, points, guess):
+            x, z = guess.x + self.dx, guess.z + self.dz
+            return Match(True, x, guess.y, guess.yaw, shift=math.hypot(self.dx, self.dz), turn=0.0, rms=0.04,
+                         inliers=0.85, points=len(points), z=z)
+
+    pts = np.zeros((500, 3))
+    for free_z, matcher, accepted in ((False, Lift(0.6), False), (True, Lift(0.6), True), (True, Lift(0.6, 0.6), False)):
+        loc = Localizer(SimpleNamespace(floors=demo.floors, cloud=np.zeros((10, 3))), "F1", [1.0, 0.0], 0.0, recover=None)
+        loc.cloud_matcher = matcher
+        loc.update((0.0, 0.0, 0.3), 0.0)
+        loc.update((0.3, 0.0, 0.3), 0.0)                    # 0.3 m along by odometry, none of the climb
+        before = loc.update((0.3, 0.0, 0.3), 0.0).z
+        m = loc.scan3d(pts, body_height=0.3, free_z=free_z)
+        assert m.ok is accepted, (free_z, matcher.dz, matcher.dx, m.why)
+        z = loc.update((0.3, 0.0, 0.3), 0.0).z
+        assert z == pytest.approx(before + (0.6 if accepted else 0.0), abs=1e-6)
+        if not accepted:
+            assert "超过里程计可能的漂移" in m.why and (("水平" in m.why) is free_z)

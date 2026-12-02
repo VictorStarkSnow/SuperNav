@@ -52,6 +52,14 @@ class OdomAligner:
         y = self.s * odom_xyz[0] + self.c * odom_xyz[1] + self.ty
         return Pose(x, y, odom_xyz[2] + self.tz, wrap(odom_yaw + self.dyaw))
 
+    def apart(self, other: "OdomAligner", odom_xyz, odom_yaw):
+        """-> (metres, radians) between where the two put the robot at this odometry sample. Compare transforms
+        this way, not by their translations: those are taken at the odometry origin, and after a long walk the
+        robot is far from it (2026-11-30: x = 110 m), where 2.6 degrees of yaw apart move tx by 5 m, so two
+        answers 0.1 m apart at the robot never agreed and the start search never confirmed."""
+        a, b = self.pose(odom_xyz, odom_yaw), other.pose(odom_xyz, odom_yaw)
+        return math.hypot(a.x - b.x, a.y - b.y), abs(wrap(a.yaw - b.yaw))
+
     def anchor_height(self, odom_z, floor_elevation):
         """the robot is standing on a floor of known elevation: cancel the accumulated z drift"""
         drift = (odom_z + self.tz) - floor_elevation
@@ -309,6 +317,17 @@ class Localizer:
         self.stats = {"scans": 0, "accepted": 0, "rejected": 0, "max_shift": 0.0, "max_turn": 0.0,
                       "z_drift_removed": [], "scans3d": 0, "accepted3d": 0}
         self.cloud_matcher = None
+        # On stairs the residual of a right 3D match runs a little higher than on the floor (steps cut across the
+        # scan, the body pitches): 2026-11-30 half the stair matches (rms 0.061-0.065 m) were refused by the
+        # matcher's 0.06 m limit. scan3d(free_z=True) lets them through up to this.
+        self.stairs_max_rms = 0.07
+        # Going down, the Go2's legs slip on the steps and the odometry under-counts the way: 2026-12-01 the robot
+        # went ~1.1 m further than the odometry in 6 s on the lower flight; every correction (0.25 -> 1.2 m) was
+        # refused by the drift bound (0.2 + 0.15/m) and then by the matcher's 1.0 m, the pose stayed behind and the
+        # follower steered at a centre line that was not there -- the robot rolled over. On stairs (free_z) the
+        # horizontal bound is stairs_drift and the matcher may move the pose up to stairs_max_shift.
+        self.stairs_drift = (0.35, 0.6)
+        self.stairs_max_shift = 1.6
         self.odom = None
         self.rivals = []            # after an ambiguous initialize(): an odometry -> map transform per rival place
 
@@ -325,12 +344,12 @@ class Localizer:
             self.fixed_at = np.asarray(odom_xyz, float)
         return self.aligner.pose(odom_xyz, odom_yaw)
 
-    def _plausible(self, m: Match) -> Match:
+    def _plausible(self, m: Match, horizontal_from=None) -> Match:
         """refuse a correction larger than the odometry can have drifted since the last one; accept it after all when
         `recover` consecutive strong matches agree on it"""
         if not m.ok or self.fixed_at is None:
             return m
-        m = self._bounded(m)
+        m = self._bounded(m, horizontal_from)
         if m.ok:
             self.recovery = None
             return m
@@ -342,8 +361,8 @@ class Localizer:
             return m
         found = OdomAligner(self.odom[0], self.odom[1], (m.x, m.y), m.yaw, 0.0)
         r = self.recovery
-        same = r is not None and math.hypot(found.tx - r[0].tx, found.ty - r[0].ty) < 0.15 \
-            and abs(wrap(found.dyaw - r[0].dyaw)) < math.radians(2.0)
+        apart = None if r is None else found.apart(r[0], self.odom[0], self.odom[1])
+        same = apart is not None and apart[0] < 0.15 and apart[1] < math.radians(2.0)
         self.recovery = (found, r[1] + 1 if same else 1)
         if self.recovery[1] < n:
             m.why += f"（一致 {self.recovery[1]}/{n}）"
@@ -353,11 +372,18 @@ class Localizer:
         m.ok, m.why, m.recovered = True, "", True
         return m
 
-    def _bounded(self, m: Match) -> Match:
+    def _bounded(self, m: Match, horizontal_from=None) -> Match:
+        """horizontal_from: the guess (a Pose) to measure only the horizontal part of the correction from. On stairs
+        the Go2's odometry height does not follow the climb at all (2026-11-30: 0.9 m up, odometry z within
+        0.2-0.27 m), so the height correction grows with every step and a bound on the 3D shift refused the matches
+        that fix it; the height is then left to the matcher's own limits."""
         moved = float(np.linalg.norm(np.asarray(self.odom[0], float) - self.fixed_at))
-        allowed = self.drift[0] + self.drift[1] * moved
-        if m.shift > allowed:
-            m.ok, m.why = False, f"修正量 {m.shift:.2f} m 超过里程计可能的漂移 {allowed:.2f} m"
+        a, b = self.drift if horizontal_from is None else self.stairs_drift
+        allowed = a + b * moved
+        shift = m.shift if horizontal_from is None else math.hypot(m.x - horizontal_from.x, m.y - horizontal_from.y)
+        if shift > allowed:
+            m.ok, m.why = False, (f"{'水平' if horizontal_from is not None else ''}修正量 {shift:.2f} m "
+                                  f"超过里程计可能的漂移 {allowed:.2f} m")
         elif self.turn_drift is not None:
             a, b, c = self.turn_drift
             allowed_turn = a + b * self.turned + c * moved
@@ -454,8 +480,8 @@ class Localizer:
         if m.ok:
             # the same start as last time? compare the odometry -> map transforms they imply
             found_al = OdomAligner(odom[0], odom[1], (m.x, m.y), m.yaw, f.elevation)
-            same = self.candidate is not None and math.hypot(found_al.tx - self.candidate.tx, found_al.ty - self.candidate.ty) < 0.3 \
-                and abs(wrap(found_al.dyaw - self.candidate.dyaw)) < math.radians(10)
+            apart = None if self.candidate is None else found_al.apart(self.candidate, odom[0], odom[1])
+            same = apart is not None and apart[0] < 0.3 and apart[1] < math.radians(10)
             self.agreed = self.agreed + 1 if same else 1
             self.candidate = found_al
             if self.agreed < self.confirm:
@@ -500,23 +526,40 @@ class Localizer:
         self.stats["z_drift_removed"].append(float(drift))
         return drift
 
+    def follow_height(self, ground_z):
+        """on stairs and ramps: the ground under the robot is the route's, where it stands on the surveyed centre
+        line; the odometry height is not used there (2026-11-30: the Go2's stayed within 0.2-0.27 m over a 0.9 m
+        climb, and the pose's height error reached the 0.8 m fault). -> the height correction made (m)"""
+        return self.aligner.anchor_height(self.odom[0][2], ground_z)
+
     def can_match(self, floor_id):
         return floor_id is not None and self.building.floors[floor_id].walls is not None
 
     def can_match3d(self):
         return getattr(self.building, "cloud", None) is not None
 
-    def scan3d(self, points, body_height=0.30) -> Match:
+    def scan3d(self, points, body_height=0.30, free_z=False) -> Match:
         """points: [[x, y, z], ...] lidar in the levelled body frame (origin at the base), taken at the pose of the
         latest update(); body_height: base above the ground (the pose's z is the ground). Corrects x, y, yaw and the
-        height. The match's z is the base's."""
+        height. The match's z is the base's. free_z (on stairs): the odometry's drift bound applies to the
+        horizontal correction only, with the looser stairs_drift (see _bounded), and the matcher's residual and shift
+        limits are raised to stairs_max_rms / stairs_max_shift."""
         if not self.can_match3d() or self.odom is None or self.aligner is None:
             return Match(False, why="没有三维点云地图")
         if self.cloud_matcher is None:
             self.cloud_matcher = CloudMatcher(self.building.cloud)
         ground = self.aligner.pose(*self.odom)
         guess = Pose(ground.x, ground.y, ground.z + body_height, ground.yaw)
-        m = self._plausible(self.cloud_matcher.match(points, guess))
+        matcher = self.cloud_matcher
+        saved = {k: getattr(matcher, k) for k in ("max_rms", "max_shift") if hasattr(matcher, k)} if free_z else {}
+        for k, v in saved.items():
+            setattr(matcher, k, max(v, self.stairs_max_rms if k == "max_rms" else self.stairs_max_shift))
+        try:
+            raw = matcher.match(points, guess)
+        finally:
+            for k, v in saved.items():
+                setattr(matcher, k, v)
+        m = self._plausible(raw, guess if free_z else None)
         self.stats["scans3d"] += 1
         self.last = m
         if m.ok:

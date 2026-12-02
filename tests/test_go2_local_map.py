@@ -252,3 +252,16 @@ def test_no_detour_near_the_stairs():
     off = Navigator(robot, demo, ("F1", start, 0.0), ("F3", [1.3, 2.0]), gate, clock=lambda: robot.t,
                     relocalize=False, guard=ObstacleGuard(body_height=H), body_height=H, detour=False)
     assert off.local is None
+
+
+def test_sweep_on_stairs_ignores_the_steps_but_not_the_walls():
+    """2026-12-02: on the landing and at the foot of the stairs every turn on the spot "would hit" the steps next to
+    the robot (0.16 m risers above its own ground). With min_height (Navigator: 0.10 + 2 risers in the stairs zone)
+    steps beside the nose do not stop a turn; a wall there still does."""
+    gx, gy = np.meshgrid(np.arange(0.25, 0.6, 0.03), np.arange(-0.45, -0.2, 0.03))
+    steps = np.concatenate([np.column_stack([gx.ravel(), gy.ravel(), np.full(gx.size, z - H)]) for z in (0.16, 0.32)])
+    v = [View(steps, GUARD)]
+    assert sweep_hazard(v, None, (0, 0, 0), 0.0, -0.6, 0.0)                                  # as before: blocked
+    assert not sweep_hazard(v, None, (0, 0, 0), 0.0, -0.6, 0.0, min_height=0.42)            # stairs zone: free
+    wall = np.column_stack([gx.ravel(), gy.ravel(), np.full(gx.size, 0.5 - H)])
+    assert sweep_hazard([View(np.vstack([steps, wall]), GUARD)], None, (0, 0, 0), 0.0, -0.6, 0.0, min_height=0.42)

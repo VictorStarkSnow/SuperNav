@@ -182,3 +182,16 @@ def test_calibration_file_matches_the_written_out_mounting():
         pytest.skip("no calibration file in this checkout")
     cam = DepthCamera.from_json(path)
     assert np.allclose(cam.R, calibrated().R, atol=2e-3) and np.allclose(cam.t, calibrated().t, atol=1e-3)
+
+
+def test_without_memory_only_the_newest_frame_is_given():
+    """on stairs the navigator asks for the newest frame only: remembered step faces stand in front of a climber"""
+    from go2_depth import DepthObstacles
+
+    d = DepthObstacles.__new__(DepthObstacles)
+    d.lock = __import__("threading").Lock()
+    d.frame = (5.0, np.array([[1.0, 0.0, 0.0]]))
+    d.memory = np.array([[0.3, 0.0, 0.1], [0.4, 0.1, 0.1]])
+    both, t = d.points((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+    newest, t2 = d.points((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), memory=False)
+    assert len(both) == 3 and newest.tolist() == [[1.0, 0.0, 0.0]] and t == t2 == 5.0

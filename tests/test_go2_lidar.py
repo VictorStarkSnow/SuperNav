@@ -154,6 +154,22 @@ def test_an_edge_ahead_stops_the_robot():
     assert ObstacleGuard(drop_check=False).check(deep).state == "clear"
 
 
+def test_points_right_in_front_of_the_base_are_the_robot_itself():
+    """2026-12-02 at 0.6 m/s: the front legs and near-field noise under the lidar read as an obstacle at 0.27 m and
+    a drop at 0.30 m, stopping the robot again and again; from `near` (0.40 m) on everything counts as before"""
+    g = ObstacleGuard(body_height=0.30)
+    legs = box(0.20, 0.32, -0.15, 0.15, -0.28, -0.12)            # 2-18 cm above the floor, 0.20-0.32 m ahead
+    below = box(0.26, 0.34, -0.10, 0.10, -0.50, -0.50, 0.02)     # 0.2 m below the floor, 0.26-0.34 m ahead
+    assert g.check(np.vstack([floor_ahead(), legs, below])).state == "clear"
+    assert g.check(np.vstack([floor_ahead(), legs]), curvature=1.0, arc=True).state == "clear"
+    o = g.check(np.vstack([floor_ahead(), box(0.42, 0.50, -0.1, 0.1, -0.3, 0.3)]))
+    assert o.state == "stop" and o.kind == "obstacle"
+    o = ObstacleGuard(body_height=0.30, hole_range=(0.0, 0.0)).check(     # the drop alone (no hole test)
+        np.vstack([floor_ahead(x1=0.45), box(0.45, 3.0, -0.5, 0.5, -0.50, -0.50, 0.05)]))
+    assert o.state == "stop" and o.kind == "drop" and o.distance < 0.5
+    assert ObstacleGuard(body_height=0.30, near=0.05).check(np.vstack([floor_ahead(), legs])).state == "stop"
+
+
 def test_edges_are_looked_for_along_the_turn():
     """walking past the side of a stairwell while turning away from it"""
     g = ObstacleGuard(body_height=0.30)
@@ -219,3 +235,15 @@ def test_slowing_never_commands_less_than_the_go2_walks():
     assert g.speed(near, 0.4) == pytest.approx(0.2) and g.speed(near, 0.1) == 0.1
     assert g.speed(Obstacle("slow", g.slow_distance - 0.01, 20, stop_at=g.stop_distance), 0.4) > 0.3
     assert g.stop_distance >= 0.75                     # the D435i's front is ~0.50 m ahead of the base centre
+
+
+def test_an_obstacle_reports_which_side_of_the_corridor_it_is_on():
+    """the navigator may turn away from a door post on the spot, not from a person in the middle: it needs the side"""
+    g = ObstacleGuard()
+    post = lambda y0: np.column_stack([np.full(30, 0.6), np.repeat(np.linspace(y0, y0 + 0.08, 6), 5),
+                                       np.tile(np.linspace(-0.15, 0.1, 5), 6)])
+    floor = np.column_stack([np.repeat(np.linspace(0.3, 1.5, 30), 10), np.tile(np.linspace(-0.4, 0.4, 10), 30),
+                             np.full(300, -0.30)])
+    left, right, middle = (g.check(np.vstack([floor, post(y0)])) for y0 in (0.12, -0.2, -0.04))
+    assert all(o.state == "stop" and o.kind == "obstacle" for o in (left, right, middle))
+    assert 0.1 < left.lateral < 0.25 and -0.25 < right.lateral < -0.1 and abs(middle.lateral) < 0.05

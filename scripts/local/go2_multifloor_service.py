@@ -133,14 +133,17 @@ class Service:
     def __init__(self, robot, building: Building | None, gate: SafetyGate, watchdog=None, clock=time.monotonic,
                  heartbeat_s=1.5, period=0.05, guard=None, nav_options=None, log_dir=None, source="robot",
                  allow_down=False, watchdog_note="", sites=None, camera: CameraFeed | None = None, vision=None,
-                 planner=None):
+                 planner=None, announce=None):
         """guard: a callable returning a new ObstacleGuard (or False for none) for every new start.
         sites: {name: Building} the page may choose from (default: just `building`, named "site"); building:
         the one in use first (None: no site map at all).
         vision: callable(site name) -> go2_visual_loc.VisualAssist or None (no visual map for that site): the
         front camera's part in localization (see Navigator); made again when the site changes.
-        planner: a PlanWorker (route planning in a process of its own) or None: plan in the calling thread."""
+        planner: a PlanWorker (route planning in a process of its own) or None: plan in the calling thread.
+        announce: callable(text) that speaks on the robot without blocking (go2_voice.Announcer.say), or None."""
         self.planner = planner
+        self.announce = announce
+        self.obstacle_calls = None                      # go2_voice.ObstacleCalls, made with the first announcement
         self.sites = dict(sites) if sites is not None else ({"site": building} if building is not None else {})
         if building is None and self.sites:
             building = next(iter(self.sites.values()))
@@ -168,6 +171,8 @@ class Service:
         self.step_times = deque(maxlen=200)             # step_ms of the last 10 s
         self.log = None
         self.faulted = ""                               # the control loop has died: see run()
+        self.then = []                                  # the goals after the current one, in order (go "then")
+        self.next_leg = None                            # the thread planning the next of them (see _next_goal)
 
     # ------------------------------------------------------------------ helpers
     def _make_vision(self):
@@ -242,6 +247,7 @@ class Service:
                 self.note("重新设起点：已解除 ARM")
             self.stop_robot()
             self._leave_nav()
+            self.then = []
             if self.site not in self.matchers3d:
                 from go2_multifloor_real import floor_matcher_options
 
@@ -314,7 +320,8 @@ class Service:
         return lambda start, goal: self.planner(site, start, goal)
 
     def go(self, data):
-        """{"goal": {...}}: follow the route to it (a new goal re-plans; the same one resumes)"""
+        """{"goal": {...}, "then": [{...}, ...] optional}: follow the route to the goal (a new goal re-plans; the same
+        one resumes), then on to each of `then` in turn (2026-12-01: 终点 1 → 终点 2). Each go replaces the list."""
         def check():
             nav = self.nav
             if nav is None or not nav.located:
@@ -327,6 +334,7 @@ class Service:
 
         with self.lock:
             goal = self._place(data.get("goal"), "终点")
+            then = [self._place(g, f"终点 {i + 2}") for i, g in enumerate(data.get("then") or [])]
             self._refuse_if_faulted()
             nav = check()
             on_floor = nav.on_floor()
@@ -342,9 +350,28 @@ class Service:
                 self.route_version += 1
             nav.resume(route)
             self.route_version += 1                     # resume may have re-planned
+            self.then = then
             self.note(f"开始导航 → {goal[0]} ({goal[1][0]:.2f}, {goal[1][1]:.2f})："
-                      + " → ".join(nav.route["floors"]) + ("" if self.gate.allow_walk else "（演练，不发指令）"))
+                      + " → ".join(nav.route["floors"]) + ("" if self.gate.allow_walk else "（演练，不发指令）")
+                      + (f"；之后还有 {len(then)} 个终点" if then else ""))
             return self.snapshot()
+
+    def _next_goal(self):
+        """(under the lock, on arrival) go on to the next queued goal. go() plans outside the lock (~1 s on the
+        robot), so it runs in a thread of its own: the control steps and the watchdog heartbeats go on meanwhile."""
+        goal, rest = self.then[0], self.then[1:]
+        self.then = []
+        data = {"goal": {"floor": goal[0], "position": list(goal[1])},
+                "then": [{"floor": g[0], "position": list(g[1])} for g in rest]}
+
+        def run():
+            try:
+                self.go(data)
+            except Exception as error:              # e.g. disarmed meanwhile: the page shows it, the robot stays
+                self.note(f"前往下一个终点失败：{error}")
+
+        self.next_leg = threading.Thread(target=run, daemon=True)
+        self.next_leg.start()
 
     def stop(self, why="操作员停止"):
         with self.lock:
@@ -412,6 +439,7 @@ class Service:
     def clear_goal(self):
         with self.lock:
             self.stop_robot()
+            self.then = []
             if self.nav is not None:
                 self.nav.clear_goal()
                 self.restore_gait()
@@ -422,7 +450,7 @@ class Service:
     def tick(self):
         now = self.clock()
         with self.lock:
-            stale = now - self.touched > self.heartbeat_s
+            stale = self.heartbeat_s > 0 and now - self.touched > self.heartbeat_s     # 0: page heartbeat off
             if stale and self.running():
                 self.stop_robot()
                 self.note(f"网页 {self.heartbeat_s:.1f} 秒无响应：停止")
@@ -456,9 +484,21 @@ class Service:
                         self.trail.append((round(p.x, 3), round(p.y, 3), round(p.z, 3), round(p.yaw, 3), floor))
                 f = nav.follower
                 if was_running and f is not None and f.finished:
-                    self.note("已到达")
+                    self.note("已到达" + (f"，前往下一个终点（还剩 {len(self.then)} 个）" if self.then else ""))
+                    if self.announce is not None:
+                        self.announce("已到达，前往下一个目的地。" if self.then else "已到达目的地。")
+                    if self.then:
+                        self._next_goal()
                 elif was_running and f is not None and f.fault:
                     self.note("路线跟随故障：" + f.fault)
+                if self.announce is not None:
+                    if self.obstacle_calls is None:
+                        from go2_voice import ObstacleCalls
+                        self.obstacle_calls = ObstacleCalls()
+                    text = self.obstacle_calls.update(out, self.clock(),
+                                                      was_running and self.running() and self.gate.armed)
+                    if text:
+                        self.announce(text)
                 if self.gate.tripped and self.gate.tripped != self.seen_trip:
                     self.seen_trip = self.gate.tripped
                     self.stop_robot()
@@ -641,6 +681,7 @@ class Service:
                 "start": self.start_request, "located": bool(nav and nav.located),
                 "failed": nav.failed if nav is not None else "",
                 "goal": None if nav is None or nav.goal is None else {"floor": nav.goal[0], "position": list(nav.goal[1])},
+                "then": [{"floor": g[0], "position": list(g[1])} for g in self.then],
                 "route_version": self.route_version, "finished": bool(f and f.finished), "fault": f.fault if f else None,
                 "mode": out.get("mode"), "floor": out.get("floor"), "pose": out.get("pose"),
                 "progress": out.get("progress"), "reason": out.get("reason", ""), "message": out.get("message", ""),
@@ -1019,8 +1060,11 @@ def main():
     p.add_argument("--heartbeat-s", type=float, default=3.0,
                    help="stop when the page has not polled for this long. 3 s since 2026-11-27 (was 1.5): on a "
                         "~1 Mbit/s 4G / radio link with 720p video 1.5 s stopped the robot 2-3 times per test, 3 s "
-                        "never (docs/GO2_REMOTE_LINK.zh-CN.md); a lost page then stops it after <= 3 s, ~1.2 m at 0.4 m/s")
+                        "never (docs/GO2_REMOTE_LINK.zh-CN.md); a lost page then stops it after <= 3 s, ~1.2 m at 0.4 m/s. 0: off (2026-12-01, on request: the page's link dropped for 3 s on the stairs) -- "
+                        "a lost page then does NOT stop the robot; the stop button, the remote and the other guards still do")
     p.add_argument("--stairs-gait", choices=["default", "classic", "free"], default="default")
+    p.add_argument("--builtin-avoid", choices=["off", "stairs"], default="off",
+                   help="Unitree's own obstacle avoidance: off for good (default since 2026-11-30, at the operator's request: it halts in front of steps and door posts; our lidar and depth guards stop the robot) or off on the stairs only and restored after them")
     p.add_argument("--state-topic", default="rt/sportmodestate")
     p.add_argument("--cloud-topic", default="rt/utlidar/cloud_base",
                    help="L1 lidar point cloud (default: Unitree's body-frame copy); empty string = no lidar")
@@ -1055,6 +1099,10 @@ def main():
     p.add_argument("--init-timeout", type=float, default=60.0)
     p.add_argument("--record", type=Path, help="folder: keep the raw robot state and lidar for go2_record.py")
     p.add_argument("--log-dir", type=Path, help="write every control step as JSON lines here")
+    p.add_argument("--no-announce", action="store_true",
+                   help="no spoken announcements on the robot's speaker (default: on with a real robot when the "
+                        "TTS voice is there, see go2_voice.py / go2_say.py)")
+    p.add_argument("--voice", type=Path, default=None, help="the TTS voice directory (default: go2_say.DEFAULT_VOICE)")
     p.add_argument("--camera-hz", type=float, default=5.0,
                    help="front camera pictures a second while the page shows them (0 = no camera)")
     p.add_argument("--no-visual", action="store_true",
@@ -1118,8 +1166,11 @@ def main():
 
         depth, depth_guard = make_depth(a)
         robot = Go2Robot(a.iface, a.state_topic, a.stairs_gait, a.cloud_topic, a.cloud_frame, recorder,
-                         battery_topic=a.battery_topic, depth=depth)
+                         battery_topic=a.battery_topic, depth=depth, builtin_avoid=a.builtin_avoid)
         source = "robot"
+        if a.allow_walk and a.builtin_avoid == "off":      # a dry run never changes the robot's settings
+            why = robot.builtin_avoid_off()
+            print("自带避障：" + (f"关闭失败（{why}）" if why else "已关闭（一直关闭，由激光和深度相机避障）"))
     watchdog, dog_note = None, ""
     if not a.allow_walk:
         dog_note = "演练模式不需要看门狗"
@@ -1145,6 +1196,20 @@ def main():
         print("注意：没有现场地图（data/go2/<名字>/building）。网页上会提示，不能设起点。")
     else:
         print("现场地图：", "、".join(sites))
+    announcer = None
+    if source == "robot" and not a.no_announce:
+        try:
+            from go2_say import DEFAULT_VOICE
+            from go2_voice import Announcer, robot_speaker
+
+            voice = a.voice or DEFAULT_VOICE
+            if Path(voice).is_dir():
+                announcer = Announcer(robot_speaker(voice))
+                print(f"语音播报：已开启（{voice}，喊话模式）")
+            else:
+                print(f"语音播报：没有语音模型（{voice}），不播报")
+        except Exception as exc:                        # no speech: navigation still runs
+            print("注意：语音播报不可用：", repr(exc))
     camera = None
     if a.camera_hz > 0 and source == "robot":
         try:
@@ -1169,6 +1234,7 @@ def main():
     sys.setswitchinterval(0.001)        # CPU-bound Python threads (the start search) yield the GIL 5x sooner
     planner = PlanWorker({name: b.folder for name, b in sites.items()}, a.allow_down) if sites else None
     service = Service(robot, building, gate, watchdog, sites=sites, camera=camera, heartbeat_s=a.heartbeat_s, guard=guard,
+                      announce=announcer.say if announcer is not None else None,
                       vision=vision, planner=planner,
                       nav_options=dict(relocalize=not a.no_relocalize, body_height=a.lidar_height,
                                        init_timeout=a.init_timeout, z_check=not a.no_z_check,
@@ -1192,6 +1258,10 @@ def main():
     mode = "可行走（仍需网页 ARM）" if a.allow_walk else "演练模式，不发任何指令"
     print(f"Go2 跨楼层导航服务（{label}，{mode}；楼梯 {'允许' if a.allow_stairs else '不允许'}，"
           f"下楼 {'允许' if a.allow_down else '不允许'}）→ http://{a.host}:{a.port}/", flush=True)
+    if a.stairs_down == "backward":
+        print(f"下楼梯：背对楼梯倒着下（{getattr(a, 'stairs_back_speed', 0.15):.2f} m/s；激光看身后，深度相机不看；身后贴近机身处看不到，请有人跟着）", flush=True)
+    if a.heartbeat_s <= 0:
+        print("网页心跳保护：已关闭（--heartbeat-s 0）——网页断开不会让机器人停下，只能用停止按钮、遥控器或其他保护停", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

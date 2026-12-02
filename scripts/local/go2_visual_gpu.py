@@ -144,8 +144,12 @@ def xfeat_post(feats, logits, rel, n=1024, threshold=0.05, scale=(1.0, 1.0)):
     u, v = _sample_coords(pos, NET_W, NET_H, w, h)
     x0, y0 = torch.floor(u).long(), torch.floor(v).long()
     fx, fy = u - x0.float(), v - y0.float()
-    relb = (_gather(rel, y0, x0) * ((1 - fx) * (1 - fy)) + _gather(rel, y0, x0 + 1) * (fx * (1 - fy))
-            + _gather(rel, y0 + 1, x0) * ((1 - fx) * fy) + _gather(rel, y0 + 1, x0 + 1) * (fx * fy))[0]
+    # the four bilinear taps in one gather (a kernel launch costs ~40 us on the Orin: the launches, not the
+    # arithmetic, were the time here); summed in the same order as r1_xfeat, so the same float results
+    d01 = torch.tensor([0, 1], device=pos.device)
+    g = _gather(rel, y0[None, None] + d01[:, None, None], x0[None, None] + d01[None, :, None])[0]   # (2, 2, N)
+    relb = (g[0, 0] * ((1 - fx) * (1 - fy)) + g[0, 1] * (fx * (1 - fy))
+            + g[1, 0] * ((1 - fx) * fy) + g[1, 1] * (fx * fy))
     score = score * relb
     order = torch.sort(-score, stable=True)[1][:n]
     order = order[score[order] > 0]
@@ -153,13 +157,13 @@ def xfeat_post(feats, logits, rel, n=1024, threshold=0.05, scale=(1.0, 1.0)):
     dense = feats / torch.clamp(torch.linalg.norm(feats, dim=0, keepdim=True), min=1e-12)
     u, v = _sample_coords(pos, NET_W, NET_H, w, h)
     x0, y0 = torch.floor(u).long(), torch.floor(v).long()
-    wx, wy = _cubic_weights(u - x0.float()), _cubic_weights(v - y0.float())
-    out = 0.0
-    for j, wyj in enumerate(wy):
-        row = 0.0
-        for i, wxi in enumerate(wx):
-            row = row + _gather(dense, y0 + j - 1, x0 + i - 1) * wxi
-        out = out + row * wyj
+    wx, wy = zip(*_cubic_weights(torch.stack([u - x0.float(), v - y0.float()])))     # x and y in one pass
+    # the 4x4 bicubic taps in one gather (was 16 gathers of ~10 kernels each: 19 of the 28 ms on the Orin);
+    # each row and then the rows summed in r1_xfeat's order -> the same float results
+    d = torch.arange(-1, 3, device=pos.device)
+    g = _gather(dense, y0[None, None] + d[:, None, None], x0[None, None] + d[None, :, None])   # (64, 4 y, 4 x, N)
+    row = g[:, :, 0] * wx[0] + g[:, :, 1] * wx[1] + g[:, :, 2] * wx[2] + g[:, :, 3] * wx[3]   # (64, 4 y, N)
+    out = row[:, 0] * wy[0] + row[:, 1] * wy[1] + row[:, 2] * wy[2] + row[:, 3] * wy[3]
     desc = out.t()
     desc = desc / torch.clamp(torch.linalg.norm(desc, dim=1, keepdim=True), min=1e-12)
     pos = pos * torch.tensor(scale, dtype=torch.float32, device=pos.device)[None]
@@ -251,9 +255,12 @@ class GpuViews:
 
     @staticmethod
     def _best_two(S):
-        """per row of the last two dims: best column, its value, the second best value"""
-        top = S.topk(2, dim=-1)
-        return top.indices[..., 0], top.values[..., 0], top.values[..., 1]
+        """per row of the last dim: best column (the first one on a tie, like numpy's argmax), its value, the
+        second best value. Overwrites S. Two max passes, not topk(2): topk took 8.6 ms on (3, 1024, 1024) on the
+        Orin, these two about 1 ms."""
+        best, j = S.max(dim=-1)
+        second = S.scatter_(-1, j[..., None], float("-inf")).max(dim=-1).values
+        return j, best, second
 
     def mutual_nn(self, dq, views, ratio=0.95, mask=None, dq_t=None):
         """r1_loc_lite.mutual_nn(dq, view j) for every j in views -> [(query idx, slot idx in the view)]; a slot
@@ -270,9 +277,9 @@ class GpuViews:
         if nq < 2:
             return [(np.zeros(0, int), np.zeros(0, int)) for _ in views]
         S = torch.matmul(dq_t[None], self.desc[vt].float().transpose(1, 2))        # (k, nq, L)
-        S = S.masked_fill(~ok[:, None, :], float("-inf"))
+        S.masked_fill_(~ok[:, None, :], float("-inf"))
+        col = S.argmax(1)                                                # (k, L); before _best_two overwrites S
         j, best, second = self._best_two(S)
-        col = S.argmax(1)                                                # (k, L)
         keep = (torch.gather(col, 1, j) == torch.arange(nq, device=self.device)[None]) & \
                ((1 - best) < ratio * ratio * (1 - second))
         keep, j = keep.cpu().numpy(), j.cpu().numpy()
@@ -318,9 +325,9 @@ class GpuViews:
         dy = u[:, :, None, 1] - kq_t[None, None, :, 1]
         D2 = dx * dx + dy * dy                                                  # (k, L, nq)
         S = torch.matmul(self.desc[vt].float(), dq_t.t())                       # (k, L, nq)
-        S = S.masked_fill((D2 > radius * radius) | ~ins[:, :, None], float("-inf"))
+        S.masked_fill_((D2 > radius * radius) | ~ins[:, :, None], float("-inf"))
+        col = S.argmax(1)                                                       # (k, nq); before _best_two
         j, best, second = self._best_two(S)                                     # (k, L)
-        col = S.argmax(1)                                                       # (k, nq)
         keep = (best > min_sim) & (torch.gather(col, 1, j) == torch.arange(L, device=self.device)[None]) & ins
         if ratio < 1.0:
             keep &= (1 - best) < ratio * ratio * (1 - torch.clamp(second, min=-1.0))

@@ -127,6 +127,21 @@ def test_page_heartbeat_timeout_stops_and_disarms(demo):
         s.go({"goal": GOAL_F1})                         # needs a new ARM
 
 
+def test_heartbeat_zero_turns_the_page_heartbeat_off(demo):
+    """2026-12-01, on request: --heartbeat-s 0 -- a page that stops polling no longer stops the robot; the stop
+    button still does."""
+    s, robot, clock = located(demo)
+    s.heartbeat_s = 0
+    s.arm({"confirm": ARM_WORD})
+    s.go({"goal": GOAL_F1})
+    ticks(s, clock, 2.0)
+    ticks(s, clock, 10.0, page=False)                   # the page went away for 10 s
+    assert robot.cmd[0] > 0 and s.gate.armed and not s.gate.tripped and s.running()
+    s.stop()
+    ticks(s, clock, 0.2, page=False)
+    assert robot.cmd == (0.0, 0.0, 0.0) and not s.running()
+
+
 def test_observer_polls_are_not_a_heartbeat(demo):
     s, robot, clock = located(demo)
     server = Server(("127.0.0.1", 0), Handler)
@@ -171,6 +186,81 @@ def test_lidar_search_then_full_route_up_two_floors(demo):
     assert snap["floor"] == "F3" and math.hypot(robot.x - 1.3, robot.y - 2.0) < 0.5
     assert robot.gaits.count("stairs") == 2 and len(snap["trail"]) > 50
     assert any("已到达" in e["text"] for e in snap["events"])
+
+
+def test_goal_1_then_goal_2(demo):
+    """2026-12-01: 终点 1 → 终点 2. go with "then": on arrival at the first goal the service plans the next leg in a
+    thread of its own (planning takes ~1 s on the robot) and goes on, still armed; the page sees the queue."""
+    s, robot, clock = located(demo)
+    s.arm({"confirm": ARM_WORD})
+    back = {"floor": "F1", "position": [3.0, 6.5]}
+    snap = s.go({"goal": GOAL_F1, "then": [back]})
+    assert snap["then"] == [back]
+
+    def at(goal):
+        if s.next_leg is not None:
+            s.next_leg.join(5)
+        snap = s.snapshot()
+        return snap["finished"] and snap["goal"] == goal
+
+    nearest = [99.0]
+
+    def leg_two():
+        nearest[0] = min(nearest[0], math.hypot(robot.x - 10.0, robot.y - 6.5))
+        return at(back)
+
+    assert ticks(s, clock, 240, until=leg_two)
+    assert nearest[0] < 0.5                             # went to goal 1 first
+    assert math.hypot(robot.x - 3.0, robot.y - 6.5) < 0.5
+    snap = s.snapshot()
+    assert snap["then"] == [] and snap["armed"]
+    texts = [e["text"] for e in snap["events"]]
+    assert any("前往下一个终点" in t for t in texts) and sum(t.startswith("开始导航") for t in texts) == 2
+
+
+def test_arrival_is_announced(demo):
+    """2026-12-01: the robot says so on its speaker when it reaches a goal (and when it goes on to the next)"""
+    s, robot, clock = located(demo)
+    said = []
+    s.announce = said.append
+    s.arm({"confirm": ARM_WORD})
+    s.go({"goal": GOAL_F1, "then": [{"floor": "F1", "position": [3.0, 6.5]}]})
+
+    def done():
+        if s.next_leg is not None:
+            s.next_leg.join(5)
+        return s.snapshot()["finished"] and not s.then and len(said) == 2
+    assert ticks(s, clock, 240, until=done)
+    assert said == ["已到达，前往下一个目的地。", "已到达目的地。"]
+
+
+def test_obstacle_calls_are_announced_while_moving(demo):
+    """2026-12-02: held back by an obstacle on the way, the robot asks on its speaker to be let through"""
+    s, robot, clock = located(demo)
+    said = []
+    s.announce = said.append
+    s.arm({"confirm": ARM_WORD})
+    s.go({"goal": GOAL_F1})
+    real_step = s.nav.step
+
+    def held_step():
+        out = real_step()
+        out["held"] = True
+        return out
+    s.nav.step = held_step
+    assert ticks(s, clock, 60, until=lambda: "前方有障碍，请让一下。" in said)
+    s.nav.step = real_step
+    assert ticks(s, clock, 10, until=lambda: "谢谢。" in said)
+
+
+def test_clearing_or_a_new_start_forgets_the_later_goals(demo):
+    s, _, clock = located(demo)
+    s.arm({"confirm": ARM_WORD})
+    s.go({"goal": GOAL_F1, "then": [{"floor": "F1", "position": [3.0, 6.5]}]})
+    s.clear_goal()
+    assert s.snapshot()["then"] == []
+    with pytest.raises(ValueError, match="终点 2"):
+        s.go({"goal": GOAL_F1, "then": [{"floor": "F1", "position": [-50.0, -50.0]}]})
 
 
 def test_a_new_start_disarms(demo):

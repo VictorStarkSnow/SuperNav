@@ -171,6 +171,7 @@ class Obstacle:
     kind: str = ""          # obstacle | drop (ground lower than expected) | hole (no ground seen)
     stop_at: float = 0.0    # the distance at which this kind of hazard stops the robot
     source: str = ""        # lidar | depth (set by the navigator)
+    lateral: float = 0.0    # obstacles: where across the corridor the nearest points are (m, left > 0, body frame)
 
 
 @dataclass
@@ -203,6 +204,13 @@ class ObstacleGuard:
                                         # m/s often stall within 2 s, 0.20 kept walking), so a slower command may
                                         # never reach the stop
     max_curvature: float = 1.5          # drops and holes are looked for along the arc the robot is turning on
+    near: float = 0.40                  # obstacles and drops count from this far ahead of the base: nearer is the
+                                        # robot's own front legs and the lidar's near-field noise under its head (it
+                                        # cannot see the floor there). 2026-12-02 at 0.6 m/s: 13 obstacles appearing
+                                        # out of nothing at 0.27 m while walking (0.4 m/s: 1) and 364 steps of
+                                        # "drop at 0.30 m" following the robot down the corridor (0.4 m/s: 3); up the
+                                        # corridor it stood still 48% of the time. Anything real is stopped for at
+                                        # stop_distance (0.75 m), well before it gets this near
 
     def check(self, points_level, cloud_age=0.0, grade=0.0, riser=0.0, curvature=0.0, arc=False) -> Obstacle:
         """points_level: levelled body frame. grade: rise per metre ahead (stairs up > 0, down < 0); riser: step
@@ -221,7 +229,7 @@ class ObstacleGuard:
         x, y = p[:, 0], p[:, 1]
         hz = p[:, 2] + self.body_height                          # height above the ground under the robot
         found = []
-        corridor = (x > 0.05) & (x < self.slow_distance) & (np.abs(y) < self.half_width)
+        corridor = (x >= self.near) & (x < self.slow_distance) & (np.abs(y) < self.half_width)
         allowance = riser + self.slope_margin if grade else 0.0
         # going up, the steps ahead rise with the grade; going down the ground ahead is the floor or below it
         h = hz - np.maximum(grade * np.maximum(x, 0.0), 0.0)
@@ -230,16 +238,19 @@ class ObstacleGuard:
         along = x
         if arc and abs(curvature) >= 1e-3:
             s, lateral = arc_coordinates(x, y, float(np.clip(curvature, -self.max_curvature, self.max_curvature)))
-            on_arc = (s > 0.05) & (s < self.slow_distance) & (np.abs(lateral) < self.half_width) & tall
+            on_arc = (s >= self.near) & (s < self.slow_distance) & (np.abs(lateral) < self.half_width) & tall
             along = np.where(ahead, np.minimum(x, np.where(on_arc, s, np.inf)), s)   # the nearer of the two readings
             ahead = ahead | on_arc
         if ahead.sum() >= self.min_points:
-            d = float(np.sort(along[ahead])[self.min_points - 1])    # robust: the min_points-th nearest
-            found.append(self._hazard(d, int(ahead.sum()), "obstacle", self.stop_distance, f"前方 {d:.2f} m 有障碍"))
+            order = np.argsort(along[ahead])
+            d = float(along[ahead][order[self.min_points - 1]])     # robust: the min_points-th nearest
+            hit = self._hazard(d, int(ahead.sum()), "obstacle", self.stop_distance, f"前方 {d:.2f} m 有障碍")
+            hit.lateral = float(np.median(y[ahead][order[:self.min_points]]))
+            found.append(hit)
         if self.drop_check and grade == 0.0:
             s, lateral = arc_coordinates(x, y, float(np.clip(curvature, -self.max_curvature, self.max_curvature)))
             path = (s > 0.05) & (s < self.slow_distance) & (np.abs(lateral) < self.half_width)
-            drop = path & (hz < -self.drop_height)
+            drop = path & (s >= self.near) & (hz < -self.drop_height)
             if drop.sum() >= self.min_points:
                 d = float(np.sort(s[drop])[self.min_points - 1])
                 found.append(self._hazard(d, int(drop.sum()), "drop", self.drop_stop_distance,

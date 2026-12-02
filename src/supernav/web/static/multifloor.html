@@ -63,7 +63,8 @@
           <h2 class="sim-only">起点与终点</h2>
           <div class="row">
             <label><input type="radio" name="pick" value="start" /> 点击设起点</label>
-            <label><input type="radio" name="pick" value="goal" checked /> 点击设终点</label>
+            <label><input type="radio" name="pick" value="goal" checked /> 点击设终点<span class="real-only"> 1</span></label>
+            <label class="real-only"><input type="radio" name="pick" value="goal2" /> 点击设终点 2</label>
           </div>
           <p id="places"></p>
           <div class="sim-only">
@@ -107,11 +108,15 @@
                 <label id="yaw-label" hidden>朝向 <input id="start-yaw" type="number" step="5" value="0" /> °</label>
                 <label id="radius-label">半径 <input id="start-radius" type="number" min="0.2" max="20" step="0.5" value="1.5" /> m</label>
               </div>
-              <div class="buttons"><button id="set-start">设定起点</button></div>
+              <div class="buttons"
+                ><button id="set-start">设定起点</button
+                ><button id="relocalize" class="secondary" title="不用点地图：在当前显示的楼层（上方楼层标签）整层用激光重新搜索位置；会解除 ARM"
+                  >全局重定位</button
+              ></div>
             </div>
             <div class="group">
               <h3>② 目的地</h3>
-              <p class="hint">选“点击设终点”，在地图上点一下</p>
+              <p class="hint">选“点击设终点 1”，在地图上点一下；要接着去第二个地方，再选“点击设终点 2”点一下（先到 1 再到 2，可在不同楼层）。预览只显示到终点 1 的路线</p>
               <div class="buttons">
                 <button id="real-plan">预览路线</button><button id="real-clear" class="secondary">清除目的地</button>
               </div>

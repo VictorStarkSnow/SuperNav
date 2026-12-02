@@ -105,6 +105,17 @@ def query(db, j, rng, noise=0.08):
     return kq, dq
 
 
+def test_best_two_takes_the_first_column_on_a_tie_like_numpy():
+    """GpuViews._best_two (two max passes, not topk) against r1_loc_lite._best_two, ties and -inf rows included"""
+    S = np.array([[0.5, 0.9, 0.9, 0.1], [0.3, 0.3, 0.3, 0.3], [-np.inf, 0.7, -np.inf, -np.inf],
+                  [-np.inf] * 4, [0.2, 0.8, 0.4, 0.8]], np.float32)
+    j, best, second = (t.cpu().numpy() for t in GpuViews._best_two(torch.from_numpy(S.copy()).cuda()))
+    j0, best0, second0 = r1_loc_lite._best_two(S.copy())
+    rows = np.isfinite(best0)                        # an all -inf row: any column, nothing passes the tests
+    assert np.array_equal(j[rows], j0[rows])
+    assert np.array_equal(best, best0) and np.array_equal(second, second0)
+
+
 def test_matching_on_the_gpu_gives_the_numpy_matches_in_the_same_order():
     db = FakeDB()
     g = GpuViews(db)
